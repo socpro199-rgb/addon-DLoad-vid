@@ -8,21 +8,30 @@ import {
   sanitizeFilename,
 } from './lib/m3u8-parser.js';
 
+const BUBBLE_ENABLED_KEY = 'floatingBubbleEnabled';
+
 const tabTitleEl = document.getElementById('tabTitle');
 const mediaListEl = document.getElementById('mediaList');
 const statusTextEl = document.getElementById('statusText');
 const refreshBtn = document.getElementById('refreshBtn');
 const clearBtn = document.getElementById('clearBtn');
 const toggleFilteredBtn = document.getElementById('toggleFilteredBtn');
+const bubbleToggleBtn = document.getElementById('bubbleToggleBtn');
 const threadBtns = [...document.querySelectorAll('.thread-btn')];
+
+// If opened via floating bubble, lock onto the exact video tab ID passed in ?sourceTab=
+const urlParams = new URLSearchParams(location.search);
+const rawSourceTab = urlParams.get('sourceTab');
+const lockedSourceTabId =
+  rawSourceTab !== null && /^\d+$/.test(rawSourceTab) ? Number(rawSourceTab) : null;
 
 let activeTab = null;
 let currentParts = 4;
+let bubbleEnabled = true;
 let currentTabState = null;
 let showFiltered = false;
 let loadToken = 0;
 
-// Cache thumbnails & metadata during popup session
 const mediaMetaCache = new Map();
 let activeThumbProbes = 0;
 const thumbQueue = [];
@@ -37,6 +46,11 @@ function getMp4ButtonLabel() {
     : `Tải MP4 (${currentParts} phần)`;
 }
 
+function updateBubbleToggleUI() {
+  bubbleToggleBtn.classList.toggle('on', bubbleEnabled);
+  bubbleToggleBtn.textContent = bubbleEnabled ? 'Đang BẬT' : 'Đang TẮT';
+}
+
 function updateThreadUI() {
   for (const btn of threadBtns) {
     btn.classList.toggle('active', Number(btn.dataset.parts) === currentParts);
@@ -47,13 +61,30 @@ function updateThreadUI() {
 }
 
 async function initSettings() {
-  const res = await chrome.storage.local.get('downloadParts');
+  const res = await chrome.storage.local.get(['downloadParts', BUBBLE_ENABLED_KEY]);
   const saved = Number(res.downloadParts);
   if ([1, 2, 4, 6, 8].includes(saved)) {
     currentParts = saved;
   }
+  if (typeof res[BUBBLE_ENABLED_KEY] === 'boolean') {
+    bubbleEnabled = res[BUBBLE_ENABLED_KEY];
+  } else {
+    bubbleEnabled = true;
+  }
   updateThreadUI();
+  updateBubbleToggleUI();
 }
+
+bubbleToggleBtn.addEventListener('click', async () => {
+  bubbleEnabled = !bubbleEnabled;
+  updateBubbleToggleUI();
+  await chrome.storage.local.set({ [BUBBLE_ENABLED_KEY]: bubbleEnabled });
+  setStatus(
+    bubbleEnabled
+      ? 'Đã BẬT bong bóng mở nhanh trên mọi tab'
+      : 'Đã TẮT bong bóng mở nhanh trên mọi tab'
+  );
+});
 
 for (const btn of threadBtns) {
   btn.addEventListener('click', async () => {
@@ -422,7 +453,6 @@ async function probeVideoFrame(url, { useCors = true, isSegmentBlob = false } = 
       return { duration, width, height, thumb: '' };
     }
 
-    // Build seek targets depending on whether this is a full MP4 or an HLS fMP4 segment
     let targets = [];
     if (isSegmentBlob) {
       if (video.buffered.length > 0) {
@@ -454,12 +484,10 @@ async function probeVideoFrame(url, { useCors = true, isSegmentBlob = false } = 
         // continue
       }
 
-      // Wait for seeked or decoded data frame
       await Promise.race([
         waitForEvent(video, 'seeked', 3500),
         waitForEvent(video, 'loadeddata', 3500),
       ]);
-      // Small delay so mobile decoder flushes frame into compositor
       await new Promise((r) => setTimeout(r, 90));
 
       const frame = drawFrameFromVideo(video);
@@ -471,7 +499,6 @@ async function probeVideoFrame(url, { useCors = true, isSegmentBlob = false } = 
       }
     }
 
-    // Final attempt: briefly play muted for 150ms to wake mobile decoder
     try {
       await video.play();
       await new Promise((r) => setTimeout(r, 180));
@@ -620,7 +647,6 @@ function createCardShell(item, playerInfo, isMainPlayer, filterReason) {
   placeholder.textContent = item.isAudioHint ? 'AUDIO' : 'Đang tách\nảnh...';
   thumbBox.appendChild(placeholder);
 
-  // Only show cached valid poster immediately if we don't have a dark frame
   if (playerInfo.snapshotDataUrl && isMainPlayer && !item.isAudioHint) {
     setThumbImage(thumbBox, playerInfo.snapshotDataUrl, playerInfo.mainDuration);
   }
@@ -706,7 +732,6 @@ async function analyzeItem(item, playerInfo) {
       const master = parseMasterPlaylist(text, item.url);
       if (master.isMaster) {
         analysis.master = master;
-        // Pick lowest-resolution variant for fast, tiny thumbnail segment download
         const sampleVariant = master.variants[master.variants.length - 1] || master.variants[0];
         if (sampleVariant) {
           try {
@@ -785,7 +810,6 @@ async function renderItems(state, token) {
   }
   if (token !== loadToken) return;
 
-  // Hide duplicate child media playlists already listed inside a master playlist
   const childVariantUrls = [];
   for (const a of analyzed) {
     if (a.master?.variants) {
@@ -1002,7 +1026,6 @@ async function renderItems(state, token) {
 
     mediaListEl.appendChild(card);
 
-    // Extract a real thumbnail directly from this HLS link's own video segment!
     const thumbTargetMedia = sampleMedia || media;
     if (!item.isAudioHint && thumbTargetMedia && !thumbTargetMedia.encrypted) {
       enqueueThumbProbe(async () => {
@@ -1017,7 +1040,12 @@ async function renderItems(state, token) {
       });
     } else {
       const fallback = playerInfo.snapshotDataUrl || playerInfo.posterUrl || '';
-      setThumbImage(thumbBox, item.isAudioHint ? '' : fallback, duration, item.isAudioHint ? 'AUDIO' : 'HLS');
+      setThumbImage(
+        thumbBox,
+        item.isAudioHint ? '' : fallback,
+        duration,
+        item.isAudioHint ? 'AUDIO' : 'HLS'
+      );
     }
   }
 
@@ -1028,10 +1056,21 @@ async function renderItems(state, token) {
   );
 }
 
+async function resolveTargetTab() {
+  if (lockedSourceTabId !== null) {
+    try {
+      return await chrome.tabs.get(lockedSourceTabId);
+    } catch {
+      // Fallback if source tab was closed
+    }
+  }
+  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  return tabs[0] || null;
+}
+
 async function loadActiveTab() {
   const token = ++loadToken;
-  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-  activeTab = tabs[0] || null;
+  activeTab = await resolveTargetTab();
 
   if (!activeTab || !activeTab.url || !/^https?:\/\//i.test(activeTab.url)) {
     tabTitleEl.textContent = activeTab?.title || 'Tab hiện tại không phải trang web';
@@ -1069,6 +1108,7 @@ clearBtn.addEventListener('click', () => {
 });
 
 chrome.tabs.onActivated.addListener(() => {
+  if (lockedSourceTabId !== null) return;
   showFiltered = false;
   loadActiveTab();
 });
