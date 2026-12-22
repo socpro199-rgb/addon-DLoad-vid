@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import {
+  MIN_MAIN_DURATION_SECONDS,
   parseMasterPlaylist,
   parseMediaPlaylist,
   sanitizeFilename,
   splitByteRanges,
   extractResolutionFromText,
   normalizePageKey,
+  isLikelyAdOrPreviewUrl,
+  formatDuration,
 } from '../extension/lib/m3u8-parser.js';
 
 // 1. Master playlist with separate audio (Dailymotion-style)
@@ -45,6 +48,8 @@ const parsedFmp4 = parseMediaPlaylist(mediaFmp4, 'https://cdn.example.com/720/li
 assert.equal(parsedFmp4.encrypted, false);
 assert.equal(parsedFmp4.hasInitMap, true);
 assert.equal(parsedFmp4.initMapUrl, 'https://cdn.example.com/720/init.mp4');
+assert.equal(parsedFmp4.duration, 8);
+assert.ok(parsedFmp4.duration < MIN_MAIN_DURATION_SECONDS);
 assert.deepEqual(parsedFmp4.segments, [
   'https://cdn.example.com/720/seg1.m4s',
   'https://cdn.example.com/720/seg2.m4s',
@@ -92,5 +97,23 @@ assert.notEqual(
   normalizePageKey('https://www.dailymotion.com/video/x9abc'),
   normalizePageKey('https://www.dailymotion.com/video/x9xyz')
 );
+
+// 8. Ad / preview URL filter
+assert.equal(isLikelyAdOrPreviewUrl('https://cdn.example.com/previews/12345.mp4'), true);
+assert.equal(isLikelyAdOrPreviewUrl('https://cdn.example.com/video_preview_10s.mp4'), true);
+assert.equal(isLikelyAdOrPreviewUrl('https://cdn.example.com/thumbs/clip/thumb.mp4'), true);
+assert.equal(isLikelyAdOrPreviewUrl('https://cdn.example.com/preroll/ad.mp4'), true);
+assert.equal(isLikelyAdOrPreviewUrl('https://googleads.g.doubleclick.net/pagead/ad.mp4'), true);
+assert.equal(isLikelyAdOrPreviewUrl('https://cdn.example.com/video.mp4?preview=1'), true);
+assert.equal(isLikelyAdOrPreviewUrl('https://cdn.example.com/hls/video_720p/master.m3u8'), false);
+assert.equal(isLikelyAdOrPreviewUrl('https://vod.example.com/2026/05/movie_1080p.mp4'), false);
+assert.equal(isLikelyAdOrPreviewUrl('https://cdn.example.com/advert_free_movie.mp4'), false);
+assert.equal(isLikelyAdOrPreviewUrl('https://cdn.example.com/shadows_720p.m3u8'), false);
+
+// 9. Duration formatting
+assert.equal(formatDuration(0), '');
+assert.equal(formatDuration(15), '00:15');
+assert.equal(formatDuration(125), '02:05');
+assert.equal(formatDuration(3665), '1:01:05');
 
 console.log('All parser & utility unit tests passed!');
