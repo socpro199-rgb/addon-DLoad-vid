@@ -121,7 +121,7 @@ function collectJsFiles(dir, ignorePrefix) {
 fs.rmSync(DIST_DIR, { recursive: true, force: true });
 copyDir(SRC_DIR, DIST_DIR);
 
-// 2. Vendor @ffmpeg/core UMD directly (no Web Worker wrapper needed)
+// 2. Vendor @ffmpeg/core UMD directly (no Web Worker wrapper)
 fs.mkdirSync(VENDOR_FFMPEG, { recursive: true });
 const coreUmdDir = path.join(ROOT, 'node_modules', '@ffmpeg', 'core', 'dist', 'umd');
 
@@ -137,7 +137,6 @@ for (const file of ['ffmpeg-core.js', 'ffmpeg-core.wasm']) {
   fs.copyFileSync(srcFile, path.join(VENDOR_FFMPEG, file));
 }
 
-// Verify UMD ffmpeg-core.js exports createFFmpegCore
 const coreJsText = fs.readFileSync(path.join(VENDOR_FFMPEG, 'ffmpeg-core.js'), 'utf8');
 if (!coreJsText.includes('createFFmpegCore')) {
   throw new Error('vendored ffmpeg-core.js does not export createFFmpegCore');
