@@ -50,7 +50,7 @@ function generateDownloadIconPng(size) {
 
   for (let y = 0; y < size; y++) {
     const rowStart = y * (size * 4 + 1);
-    raw[rowStart] = 0; // filter: none
+    raw[rowStart] = 0;
     for (let x = 0; x < size; x++) {
       const px = rowStart + 1 + x * 4;
       const dx = x + 0.5 - cx;
@@ -58,16 +58,14 @@ function generateDownloadIconPng(size) {
       const dist = Math.hypot(dx, dy);
 
       if (dist <= r) {
-        // Rounded gradient background (#2563eb -> #0891b2)
         const t = y / size;
         let red = Math.round(37 + (8 - 37) * t);
         let green = Math.round(99 + (145 - 99) * t);
         let blue = Math.round(235 + (178 - 235) * t);
 
-        // White downward arrow shape
         const nx = (x + 0.5) / size;
         const ny = (y + 0.5) / size;
-        const inShaft = Math.abs(nx - 0.5) <= 0.10 && ny >= 0.22 && ny <= 0.58;
+        const inShaft = Math.abs(nx - 0.5) <= 0.1 && ny >= 0.22 && ny <= 0.58;
         const inHead = ny >= 0.46 && ny <= 0.72 && Math.abs(nx - 0.5) <= (0.72 - ny) * 1.15;
         const inBar = ny >= 0.74 && ny <= 0.81 && Math.abs(nx - 0.5) <= 0.27;
 
@@ -91,8 +89,8 @@ function generateDownloadIconPng(size) {
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(size, 0);
   ihdr.writeUInt32BE(size, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 6; // RGBA
+  ihdr[8] = 8;
+  ihdr[9] = 6;
   ihdr[10] = 0;
   ihdr[11] = 0;
   ihdr[12] = 0;
@@ -123,26 +121,26 @@ function collectJsFiles(dir, ignorePrefix) {
 fs.rmSync(DIST_DIR, { recursive: true, force: true });
 copyDir(SRC_DIR, DIST_DIR);
 
-// 2. Vendor @ffmpeg/ffmpeg & @ffmpeg/core UMD assets for offline MV3 usage
+// 2. Vendor @ffmpeg/core UMD directly (no Web Worker wrapper needed)
 fs.mkdirSync(VENDOR_FFMPEG, { recursive: true });
-const ffmpegUmdDir = path.join(ROOT, 'node_modules', '@ffmpeg', 'ffmpeg', 'dist', 'umd');
 const coreUmdDir = path.join(ROOT, 'node_modules', '@ffmpeg', 'core', 'dist', 'umd');
 
-if (!fs.existsSync(ffmpegUmdDir) || !fs.existsSync(coreUmdDir)) {
-  throw new Error('Missing @ffmpeg/ffmpeg or @ffmpeg/core UMD folders. Run npm install first.');
+if (!fs.existsSync(coreUmdDir)) {
+  throw new Error('Missing @ffmpeg/core UMD folder. Run npm install first.');
 }
 
-for (const dir of [ffmpegUmdDir, coreUmdDir]) {
-  for (const file of fs.readdirSync(dir)) {
-    fs.copyFileSync(path.join(dir, file), path.join(VENDOR_FFMPEG, file));
+for (const file of ['ffmpeg-core.js', 'ffmpeg-core.wasm']) {
+  const srcFile = path.join(coreUmdDir, file);
+  if (!fs.existsSync(srcFile)) {
+    throw new Error(`Missing required FFmpeg core file: ${file}`);
   }
+  fs.copyFileSync(srcFile, path.join(VENDOR_FFMPEG, file));
 }
 
-for (const required of ['ffmpeg.js', '814.ffmpeg.js', 'ffmpeg-core.js', 'ffmpeg-core.wasm']) {
-  const full = path.join(VENDOR_FFMPEG, required);
-  if (!fs.existsSync(full)) {
-    throw new Error(`Missing required vendored FFmpeg file: ${required}`);
-  }
+// Sanity check that UMD ffmpeg-core.js exposes createFFmpegCore
+const coreJsText = fs.readFileSync(path.join(VENDOR_FFMPEG, 'ffmpeg-core.js'), 'utf8');
+if (!coreJsText.includes('createFFmpegCore')) {
+  throw new Error('vendored ffmpeg-core.js does not export createFFmpegCore');
 }
 
 // 3. Generate PNG icons
@@ -151,7 +149,7 @@ for (const size of [16, 48, 128]) {
   fs.writeFileSync(path.join(ICONS_DIR, `icon${size}.png`), generateDownloadIconPng(size));
 }
 
-// 4. Validate manifest.json and referenced files
+// 4. Validate manifest.json
 const manifestPath = path.join(DIST_DIR, 'manifest.json');
 const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 if (manifest.manifest_version !== 3) {
@@ -174,4 +172,4 @@ for (const file of jsFiles) {
   execFileSync(process.execPath, ['--check', file], { stdio: 'inherit' });
 }
 
-console.log(`Build complete! Validated ${jsFiles.length} JS files and packaged FFmpeg core into dist/.`);
+console.log(`Build complete! Validated ${jsFiles.length} JS files and vendored direct @ffmpeg/core into dist/.`);
