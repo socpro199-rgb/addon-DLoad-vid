@@ -31,7 +31,6 @@ function updateThreadUI() {
   for (const btn of threadBtns) {
     btn.classList.toggle('active', Number(btn.dataset.parts) === currentParts);
   }
-  // Cập nhật luôn chữ trên các nút tải MP4 đang hiển thị
   for (const btn of mediaListEl.querySelectorAll('.dl-btn-mp4-direct')) {
     btn.textContent = getMp4ButtonLabel();
   }
