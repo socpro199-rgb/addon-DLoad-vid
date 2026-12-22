@@ -22,8 +22,21 @@ const logBox = document.getElementById('logBox');
 
 const abortController = new AbortController();
 let cancelled = false;
-let ffmpegInstance = null;
+let ffmpegCore = null;
 let dnrRuleId = null;
+
+function formatError(err) {
+  if (!err) return 'Lỗi không xác định';
+  if (typeof err === 'string') return err;
+  if (err instanceof Error && err.message) return err.message;
+  if (err.message) return String(err.message);
+  if (err.type) return `Sự kiện lỗi: ${err.type}`;
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return String(err);
+  }
+}
 
 function log(msg) {
   const time = new Date().toLocaleTimeString('vi-VN');
@@ -50,7 +63,7 @@ function buildChunkBoxes(count) {
   for (let i = 0; i < count; i++) {
     const box = document.createElement('div');
     box.className = 'chunk-box';
-    box.textContent = `Phần #${i + 1}`;
+    box.textContent = count === 1 ? 'Luồng duy nhất' : `Phần #${i + 1}`;
     const bar = document.createElement('div');
     bar.className = 'chunk-mini-bar';
     const fill = document.createElement('div');
@@ -109,7 +122,7 @@ async function applyRefererRule(pageUrl, targetUrls) {
     });
   } catch (err) {
     dnrRuleId = null;
-    log(`Bỏ qua quy tắc Referer: ${err.message}`);
+    log(`Bỏ qua quy tắc Referer: ${formatError(err)}`);
   }
 }
 
@@ -136,7 +149,7 @@ async function fetchWithRetry(url, init = {}, retries = 3) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res;
     } catch (err) {
-      if (cancelled || err.name === 'AbortError') throw new Error('Đã hủy bởi người dùng');
+      if (cancelled || err?.name === 'AbortError') throw new Error('Đã hủy bởi người dùng');
       lastErr = err;
       if (attempt < retries) {
         await new Promise((r) => setTimeout(r, 400 * attempt));
@@ -190,12 +203,13 @@ async function probeMp4Size(url) {
 }
 
 async function downloadMp4MultiPart(url, parts) {
-  setStage('Kiểm tra server');
-  log(`Đang kiểm tra hỗ trợ chia phần (Range) cho MP4...`);
-  const { totalSize, supportsRange } = await probeMp4Size(url);
   const startTime = Date.now();
+  const useSingle = Number(parts) <= 1;
 
-  if (supportsRange && totalSize > 1024 * 1024 && parts > 1) {
+  setStage('Kiểm tra server');
+  const { totalSize, supportsRange } = await probeMp4Size(url);
+
+  if (!useSingle && supportsRange && totalSize > 1024 * 1024) {
     const ranges = splitByteRanges(totalSize, parts);
     const chunkFills = buildChunkBoxes(ranges.length);
     const chunkDone = new Array(ranges.length).fill(0);
@@ -229,6 +243,7 @@ async function downloadMp4MultiPart(url, parts) {
           chunkFills[r.index].style.width = `${Math.min(100, (chunkDone[r.index] / r.total) * 100)}%`;
           report();
         }
+        chunkFills[r.index].style.width = '100%';
         buffers[r.index] = concatUint8Arrays(pieces);
       })
     );
@@ -237,9 +252,12 @@ async function downloadMp4MultiPart(url, parts) {
     return new Blob([fullData], { type: 'video/mp4' });
   }
 
-  // Graceful single-stream fallback
-  log('Server không hỗ trợ Range hoặc file nhỏ -> chuyển sang tải 1 luồng.');
-  buildChunkBoxes(1);
+  log(
+    useSingle
+      ? 'Đang tải 1 luồng duy nhất (không chia nhỏ file)...'
+      : 'Server không hỗ trợ Range hoặc file nhỏ -> chuyển sang tải 1 luồng.'
+  );
+  const fills = buildChunkBoxes(1);
   setStage('Đang tải (1 luồng)');
   const res = await fetchWithRetry(url);
   const contentLen = Number(res.headers.get('content-length')) || totalSize || 0;
@@ -254,8 +272,10 @@ async function downloadMp4MultiPart(url, parts) {
     doneBytes += value.byteLength;
     const elapsed = Math.max(0.2, (Date.now() - startTime) / 1000);
     const pct = contentLen > 0 ? (doneBytes / contentLen) * 100 : 0;
+    fills[0].style.width = `${Math.min(100, pct)}%`;
     updateProgress(pct, doneBytes, doneBytes / elapsed);
   }
+  fills[0].style.width = '100%';
 
   return new Blob(pieces, { type: 'video/mp4' });
 }
@@ -293,7 +313,7 @@ async function downloadHlsStream(playlistUrl, parts, label) {
     throw new Error(`Không tìm thấy phân đoạn nào trong ${label}.`);
   }
 
-  const concurrency = Math.max(1, Math.min(parts, media.segments.length));
+  const concurrency = Math.max(1, Math.min(Number(parts) || 1, media.segments.length));
   const fills = buildChunkBoxes(concurrency);
   const totalSegments = media.segments.length;
   const buffers = new Array(totalSegments);
@@ -311,7 +331,11 @@ async function downloadHlsStream(playlistUrl, parts, label) {
   }
 
   setStage(`Tải ${label} (${concurrency} luồng)`);
-  log(`Bắt đầu tải ${totalSegments} phân đoạn ${label} với ${concurrency} luồng song song...`);
+  log(
+    concurrency === 1
+      ? `Bắt đầu tải tuần tự ${totalSegments} phân đoạn ${label} (1 luồng duy nhất)...`
+      : `Bắt đầu tải ${totalSegments} phân đoạn ${label} với ${concurrency} luồng song song...`
+  );
 
   const worker = async (workerId) => {
     while (true) {
@@ -330,6 +354,7 @@ async function downloadHlsStream(playlistUrl, parts, label) {
       fills[workerId].style.width = `${Math.min(100, pct)}%`;
       updateProgress(pct, downloadedBytes, downloadedBytes / elapsed);
     }
+    fills[workerId].style.width = '100%';
   };
 
   await Promise.all(Array.from({ length: concurrency }, (_, i) => worker(i)));
@@ -342,110 +367,148 @@ async function downloadHlsStream(playlistUrl, parts, label) {
   };
 }
 
-async function loadFFmpeg() {
-  if (ffmpegInstance) return ffmpegInstance;
-  if (!window.FFmpegWASM?.FFmpeg) {
-    throw new Error('Không tìm thấy FFmpegWASM (vendor/ffmpeg/ffmpeg.js).');
+async function loadFFmpegCore() {
+  if (ffmpegCore) return ffmpegCore;
+  if (typeof window.createFFmpegCore !== 'function') {
+    throw new Error('Không tìm thấy window.createFFmpegCore (vendor/ffmpeg/ffmpeg-core.js).');
   }
 
-  const ffmpeg = new window.FFmpegWASM.FFmpeg();
-  ffmpeg.on('log', ({ message }) => {
-    if (message && /error|warning|muxing|stream|duration/i.test(message)) {
-      log(`[FFmpeg] ${message}`);
-    }
-  });
-  ffmpeg.on('progress', ({ progress }) => {
-    if (Number.isFinite(progress)) {
-      overallBar.style.width = `${Math.min(100, Math.max(0, progress * 100)).toFixed(1)}%`;
-      percentText.textContent = `${Math.min(100, Math.max(0, progress * 100)).toFixed(1)}%`;
-    }
-  });
+  log('Đang nạp trực tiếp FFmpeg core (WASM offline, không dùng Worker)...');
+  const wasmUrl = chrome.runtime.getURL('vendor/ffmpeg/ffmpeg-core.wasm');
+  const wasmRes = await fetch(wasmUrl);
+  if (!wasmRes.ok) {
+    throw new Error(`Không đọc được ffmpeg-core.wasm (HTTP ${wasmRes.status})`);
+  }
+  const wasmBinary = new Uint8Array(await wasmRes.arrayBuffer());
 
-  log('Đang nạp FFmpeg.wasm chạy offline trên trình duyệt...');
-  await ffmpeg.load({
-    classWorkerURL: chrome.runtime.getURL('vendor/ffmpeg/814.ffmpeg.js'),
-    coreURL: chrome.runtime.getURL('vendor/ffmpeg/ffmpeg-core.js'),
-    wasmURL: chrome.runtime.getURL('vendor/ffmpeg/ffmpeg-core.wasm'),
+  const core = await window.createFFmpegCore({
+    wasmBinary,
+    locateFile: (p) => (p.endsWith('.wasm') ? wasmUrl : p),
   });
+  if (typeof core.setLogger === 'function') {
+    core.setLogger(({ message }) => {
+      if (message && /error|invalid|fail|stream|duration|output #/i.test(message)) {
+        log(`[FFmpeg] ${message}`);
+      }
+    });
+  }
 
-  ffmpegInstance = ffmpeg;
-  return ffmpeg;
+  ffmpegCore = core;
+  log('Nạp FFmpeg core thành công!');
+  return core;
+}
+
+function safeUnlink(core, fileName) {
+  try {
+    core.FS.unlink(fileName);
+  } catch {
+    // ignore missing file
+  }
 }
 
 async function muxToMp4(videoResult, audioResult) {
   setStage('Đang gộp sang MP4', '#7c3aed');
-  const ffmpeg = await loadFFmpeg();
+  await new Promise((r) => setTimeout(r, 30));
+
+  let core;
+  try {
+    core = await loadFFmpegCore();
+  } catch (err) {
+    if (!audioResult && videoResult.isFmp4) {
+      log(`FFmpeg không nạp được (${formatError(err)}). Video đã là fMP4 -> lưu trực tiếp .mp4!`);
+      return new Blob([videoResult.data], { type: 'video/mp4' });
+    }
+    throw err;
+  }
 
   const videoExt = videoResult.isFmp4 ? 'mp4' : 'ts';
   const videoName = `in_video.${videoExt}`;
+  const audioName = audioResult ? `in_audio.${audioResult.isFmp4 ? 'mp4' : 'ts'}` : null;
   const outName = 'output.mp4';
 
-  await ffmpeg.writeFile(videoName, videoResult.data);
-  // Release JS copy early to save RAM on Android 10
-  videoResult.data = null;
+  const rawVideoBackup = !audioResult && videoResult.isFmp4 ? videoResult.data : null;
 
-  let args;
-  let fallbackArgs = null;
-
-  if (audioResult) {
-    const audioExt = audioResult.isFmp4 ? 'mp4' : 'ts';
-    const audioName = `in_audio.${audioExt}`;
-    await ffmpeg.writeFile(audioName, audioResult.data);
-    audioResult.data = null;
-
-    const needsBsf = !videoResult.isFmp4 || !audioResult.isFmp4;
-    args = [
-      '-i', videoName,
-      '-i', audioName,
-      '-map', '0:v:0',
-      '-map', '1:a:0',
-      '-c', 'copy',
-      ...(needsBsf ? ['-bsf:a', 'aac_adtstoasc'] : []),
-      '-movflags', '+faststart',
-      outName,
-    ];
-    fallbackArgs = [
-      '-i', videoName,
-      '-i', audioName,
-      '-map', '0:v:0',
-      '-map', '1:a:0',
-      '-c', 'copy',
-      '-movflags', '+faststart',
-      outName,
-    ];
-  } else {
-    args = [
-      '-i', videoName,
-      '-c', 'copy',
-      ...(!videoResult.isFmp4 ? ['-bsf:a', 'aac_adtstoasc'] : []),
-      '-movflags', '+faststart',
-      outName,
-    ];
-    fallbackArgs = ['-i', videoName, '-c', 'copy', '-movflags', '+faststart', outName];
-  }
-
-  log(`Đang gộp/chuyển đổi sang MP4 (${args.join(' ')})...`);
-  let exitCode = await ffmpeg.exec(args);
-  if (exitCode !== 0 && fallbackArgs) {
-    log('Thử lại không dùng bitstream filter aac_adtstoasc...');
-    exitCode = await ffmpeg.exec(fallbackArgs);
-  }
-  if (exitCode !== 0) {
-    throw new Error(`FFmpeg thất bại (mã lỗi ${exitCode})`);
-  }
-
-  const outputData = await ffmpeg.readFile(outName);
-  const blob = new Blob([outputData], { type: 'video/mp4' });
-
-  // Clean up memory immediately for Android devices
   try {
-    ffmpeg.terminate();
-  } catch {
-    // ignore
-  }
-  ffmpegInstance = null;
+    core.FS.writeFile(videoName, videoResult.data);
+    if (!rawVideoBackup) videoResult.data = null;
 
-  return blob;
+    if (audioResult && audioName) {
+      core.FS.writeFile(audioName, audioResult.data);
+      audioResult.data = null;
+    }
+
+    let args;
+    let fallbackArgs;
+
+    if (audioResult && audioName) {
+      const needsBsf = !videoResult.isFmp4 || !audioResult.isFmp4;
+      args = [
+        '-y',
+        '-i', videoName,
+        '-i', audioName,
+        '-map', '0:v:0',
+        '-map', '1:a:0',
+        '-c', 'copy',
+        ...(needsBsf ? ['-bsf:a', 'aac_adtstoasc'] : []),
+        '-movflags', '+faststart',
+        outName,
+      ];
+      fallbackArgs = [
+        '-y',
+        '-i', videoName,
+        '-i', audioName,
+        '-map', '0:v:0',
+        '-map', '1:a:0',
+        '-c', 'copy',
+        '-movflags', '+faststart',
+        outName,
+      ];
+    } else {
+      args = [
+        '-y',
+        '-i', videoName,
+        '-c', 'copy',
+        ...(!videoResult.isFmp4 ? ['-bsf:a', 'aac_adtstoasc'] : []),
+        '-movflags', '+faststart',
+        outName,
+      ];
+      fallbackArgs = ['-y', '-i', videoName, '-c', 'copy', '-movflags', '+faststart', outName];
+    }
+
+    log(`Đang đóng gói/gộp sang MP4: ffmpeg ${args.join(' ')}`);
+    await new Promise((r) => setTimeout(r, 20));
+
+    core.exec(...args);
+    let ret = core.ret;
+    if (typeof core.reset === 'function') core.reset();
+
+    if (ret !== 0 && fallbackArgs) {
+      log(`Thử lại không dùng bộ lọc aac_adtstoasc (mã trả về trước đó: ${ret})...`);
+      safeUnlink(core, outName);
+      core.exec(...fallbackArgs);
+      ret = core.ret;
+      if (typeof core.reset === 'function') core.reset();
+    }
+
+    if (ret !== 0) {
+      throw new Error(`FFmpeg thất bại (mã lỗi ${ret})`);
+    }
+
+    const outView = core.FS.readFile(outName);
+    const outCopy = new Uint8Array(outView);
+    return new Blob([outCopy], { type: 'video/mp4' });
+  } catch (err) {
+    if (rawVideoBackup) {
+      log(`FFmpeg gặp lỗi (${formatError(err)}). Chuyển sang lưu trực tiếp fMP4 thành .mp4!`);
+      return new Blob([rawVideoBackup], { type: 'video/mp4' });
+    }
+    throw err;
+  } finally {
+    safeUnlink(core, videoName);
+    if (audioName) safeUnlink(core, audioName);
+    safeUnlink(core, outName);
+    ffmpegCore = null;
+  }
 }
 
 async function saveBlob(blob, filename) {
@@ -467,10 +530,9 @@ async function saveBlob(blob, filename) {
       return;
     }
   } catch (err) {
-    log(`chrome.downloads báo lỗi (${err.message}), chuyển sang tải qua thẻ <a>...`);
+    log(`chrome.downloads báo lỗi (${formatError(err)}), chuyển sang tải qua thẻ <a>...`);
   }
 
-  // Fallback for Chromium Android forks where chrome.downloads rejects blob URLs
   manualSaveLink.click();
 }
 
@@ -478,12 +540,13 @@ async function autoFindSeparateAudio(job, videoResult) {
   if (job.audioUrl) return job.audioUrl;
   if (videoResult.detectedAudioUrl) return videoResult.detectedAudioUrl;
 
-  // Check if same tab captured any standalone audio m3u8 stream
   if (job.tabId >= 0) {
     try {
       const res = await chrome.runtime.sendMessage({ type: 'GET_TAB_MEDIA', tabId: job.tabId });
       const items = res?.state?.items || [];
-      const audioCandidate = items.find((it) => it.type === 'm3u8' && it.isAudioHint && it.url !== job.videoUrl);
+      const audioCandidate = items.find(
+        (it) => it.type === 'm3u8' && it.isAudioHint && it.url !== job.videoUrl
+      );
       if (audioCandidate) return audioCandidate.url;
     } catch {
       // ignore
@@ -501,14 +564,7 @@ async function autoFindSeparateAudio(job, videoResult) {
 cancelBtn.addEventListener('click', () => {
   cancelled = true;
   abortController.abort();
-  if (ffmpegInstance) {
-    try {
-      ffmpegInstance.terminate();
-    } catch {
-      // ignore
-    }
-    ffmpegInstance = null;
-  }
+  ffmpegCore = null;
   setStage('Đã hủy', '#dc2626');
   log('Người dùng đã hủy tiến trình tải.');
   cancelBtn.disabled = true;
@@ -531,26 +587,32 @@ async function run() {
     return;
   }
 
+  const parts = Number(job.parts) || 4;
   const finalFilename = `${sanitizeFilename(job.title)}.mp4`;
   document.title = `Tải: ${finalFilename}`;
   fileNameEl.textContent = finalFilename;
   resolutionEl.textContent = job.resolution || '-';
-  partsInfoEl.textContent = `${job.parts || 4} phần bằng nhau`;
+  partsInfoEl.textContent =
+    parts === 1 ? '1 luồng duy nhất (không chia nhỏ)' : `${parts} phần bằng nhau`;
 
-  await applyRefererRule(job.pageUrl, [job.videoUrl, job.audioUrl, ...(job.candidateAudioUrls || [])]);
+  await applyRefererRule(job.pageUrl, [
+    job.videoUrl,
+    job.audioUrl,
+    ...(job.candidateAudioUrls || []),
+  ]);
 
   try {
     let finalBlob;
 
     if (job.kind === 'mp4') {
       audioInfoEl.textContent = 'Không cần (MP4 gốc)';
-      finalBlob = await downloadMp4MultiPart(job.videoUrl, job.parts || 4);
+      finalBlob = await downloadMp4MultiPart(job.videoUrl, parts);
     } else {
       audioInfoEl.textContent = job.audioUrl
         ? 'Đã ghép nối sẵn từ master.m3u8'
         : 'Sẽ tự kiểm tra sau khi tải video';
 
-      const videoResult = await downloadHlsStream(job.videoUrl, job.parts || 4, 'VIDEO');
+      const videoResult = await downloadHlsStream(job.videoUrl, parts, 'VIDEO');
       log(`Tải xong luồng video (${formatBytes(videoResult.data.byteLength)}).`);
 
       const audioUrl = await autoFindSeparateAudio(job, videoResult);
@@ -559,7 +621,7 @@ async function run() {
       if (audioUrl) {
         audioInfoEl.textContent = `Đã bắt được audio riêng: ${audioUrl}`;
         log(`Phát hiện luồng âm thanh tách rời -> tự động tải audio: ${audioUrl}`);
-        audioResult = await downloadHlsStream(audioUrl, job.parts || 4, 'AUDIO');
+        audioResult = await downloadHlsStream(audioUrl, parts, 'AUDIO');
         log(`Tải xong luồng audio (${formatBytes(audioResult.data.byteLength)}).`);
       } else {
         audioInfoEl.textContent = 'Không có audio tách rời (chuyển thẳng về MP4)';
@@ -576,7 +638,7 @@ async function run() {
   } catch (err) {
     if (!cancelled) {
       setStage('Thất bại', '#dc2626');
-      log(`LỖI: ${err.message}`);
+      log(`LỖI: ${formatError(err)}`);
     }
   } finally {
     await removeRefererRule();
