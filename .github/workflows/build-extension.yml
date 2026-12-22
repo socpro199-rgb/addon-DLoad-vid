@@ -1,0 +1,44 @@
+name: Build & Package Mobile Chromium Addon
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies (ffmpeg.wasm)
+        run: npm install --no-audit --no-fund
+
+      - name: Run unit tests (HLS parser, audio pairing, sanitizer, splitter)
+        run: npm test
+
+      - name: Build & validate extension package
+        run: npm run build
+
+      - name: Create ZIP package (manifest.json at root)
+        run: |
+          cd dist
+          zip -r -9 ../mobile-hls-mp4-downloader.zip .
+          cd ..
+          ls -lh mobile-hls-mp4-downloader.zip
+
+      - name: Upload temporary downloadable artifact (7 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobile-hls-mp4-downloader
+          path: mobile-hls-mp4-downloader.zip
+          retention-days: 7
+          if-no-files-found: error
