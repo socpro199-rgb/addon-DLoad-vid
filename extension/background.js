@@ -59,6 +59,8 @@ function updateBadge(tabId, count) {
   const text = count > 0 ? String(Math.min(count, 99)) : '';
   chrome.action.setBadgeText({ tabId, text }).catch(() => {});
   chrome.action.setBadgeBackgroundColor({ tabId, color: '#2563eb' }).catch(() => {});
+  // Sync badge number directly onto the floating bubble inside that tab
+  chrome.tabs.sendMessage(tabId, { type: 'BUBBLE_BADGE_UPDATE', count }).catch(() => {});
 }
 
 function notifyPopup(tabId, state) {
@@ -122,10 +124,8 @@ chrome.webRequest.onHeadersReceived.addListener(
     const isAudioHint = type === 'm3u8' && isLikelyAudioPlaylist(url);
     const isAdOrPreview = !isAudioHint && isLikelyAdOrPreviewUrl(url);
 
-    // Skip tiny MP4 ads/probes right away (< 250 KB when size is known)
     if (type === 'mp4' && contentLength > 0 && contentLength < 250 * 1024) return;
 
-    // Skip obvious ad-network video requests early
     if (
       isAdOrPreview &&
       /doubleclick|googlesyndication|googleadservices|exoclick|trafficjunky|juicyads|tsyndicate|popads|adserver/i.test(
@@ -226,8 +226,35 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   await sessionStore.remove(getStorageKey(tabId));
 });
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return false;
+
+  if (msg.type === 'OPEN_POPUP_FOR_TAB') {
+    (async () => {
+      const sourceTabId = sender.tab?.id;
+      const targetUrl =
+        typeof sourceTabId === 'number' && sourceTabId >= 0
+          ? chrome.runtime.getURL(`popup.html?sourceTab=${sourceTabId}`)
+          : chrome.runtime.getURL('popup.html');
+      await chrome.tabs.create({ url: targetUrl });
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
+  if (msg.type === 'GET_TAB_MEDIA_COUNT') {
+    (async () => {
+      const tabId = typeof msg.tabId === 'number' ? msg.tabId : sender.tab?.id ?? -1;
+      if (tabId < 0) {
+        sendResponse({ ok: true, count: 0 });
+        return;
+      }
+      const state = await getTabState(tabId);
+      const count = state.items.filter((it) => !it.isAdOrPreview).length;
+      sendResponse({ ok: true, count });
+    })();
+    return true;
+  }
 
   if (msg.type === 'GET_TAB_MEDIA') {
     (async () => {
