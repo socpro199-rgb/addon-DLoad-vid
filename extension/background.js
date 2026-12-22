@@ -1,5 +1,6 @@
 import {
   extractResolutionFromText,
+  isLikelyAdOrPreviewUrl,
   isLikelyAudioPlaylist,
   normalizePageKey,
 } from './lib/m3u8-parser.js';
@@ -78,7 +79,6 @@ function detectMediaType(url, contentType) {
   const ct = (contentType || '').toLowerCase();
   const cleanUrl = url.split('?')[0].split('#')[0].toLowerCase();
 
-  // Ignore individual HLS chunks (.ts / .m4s / init segments)
   if (cleanUrl.endsWith('.ts') || cleanUrl.endsWith('.m4s')) return null;
 
   if (
@@ -90,7 +90,6 @@ function detectMediaType(url, contentType) {
   }
 
   if (cleanUrl.endsWith('.mp4') || ct.includes('video/mp4')) {
-    // Skip tiny range probe requests/init files
     if (/\/init[^/]*\.mp4$/i.test(cleanUrl)) return null;
     return 'mp4';
   }
@@ -98,7 +97,6 @@ function detectMediaType(url, contentType) {
   return null;
 }
 
-// Clear stale data when browser starts (helpful when falling back to storage.local)
 chrome.runtime.onStartup.addListener(async () => {
   const all = await sessionStore.get(null);
   const staleKeys = Object.keys(all).filter(
@@ -110,10 +108,9 @@ chrome.runtime.onStartup.addListener(async () => {
   tabMemory.clear();
 });
 
-// Sniff MP4 & M3U8 links passively per tab
 chrome.webRequest.onHeadersReceived.addListener(
   (details) => {
-    const { tabId, url, responseHeaders } = details;
+    const { tabId, url, responseHeaders, frameId } = details;
     if (tabId < 0) return;
     if (url.startsWith(chrome.runtime.getURL(''))) return;
 
@@ -123,9 +120,20 @@ chrome.webRequest.onHeadersReceived.addListener(
 
     const contentLength = Number(getHeader(responseHeaders, 'content-length')) || 0;
     const isAudioHint = type === 'm3u8' && isLikelyAudioPlaylist(url);
+    const isAdOrPreview = !isAudioHint && isLikelyAdOrPreviewUrl(url);
 
-    // Avoid capturing tiny mp4 ad pixels / probes (< 100 KB when size is known)
-    if (type === 'mp4' && contentLength > 0 && contentLength < 100 * 1024) return;
+    // Skip tiny MP4 ads/probes right away (< 250 KB when size is known)
+    if (type === 'mp4' && contentLength > 0 && contentLength < 250 * 1024) return;
+
+    // Skip obvious ad-network video requests early
+    if (
+      isAdOrPreview &&
+      /doubleclick|googlesyndication|googleadservices|exoclick|trafficjunky|juicyads|tsyndicate|popads|adserver/i.test(
+        url
+      )
+    ) {
+      return;
+    }
 
     (async () => {
       let tabInfo = null;
@@ -135,7 +143,6 @@ chrome.webRequest.onHeadersReceived.addListener(
         return;
       }
 
-      // Do not capture requests initiated by the extension's own downloader tab
       if (tabInfo.url && tabInfo.url.startsWith(chrome.runtime.getURL(''))) return;
 
       const state = await getTabState(tabId);
@@ -164,16 +171,18 @@ chrome.webRequest.onHeadersReceived.addListener(
         size: contentLength,
         resolution: extractResolutionFromText(url),
         isAudioHint,
+        isAdOrPreview,
+        frameId: typeof frameId === 'number' ? frameId : -1,
         detectedAt: Date.now(),
       });
 
-      // Keep list bounded for low-RAM Android devices
       if (state.items.length > 60) {
         state.items = state.items.slice(-60);
       }
 
       await persistTabState(tabId, state);
-      updateBadge(tabId, state.items.length);
+      const visibleCount = state.items.filter((it) => !it.isAdOrPreview).length;
+      updateBadge(tabId, visibleCount);
       notifyPopup(tabId, state);
     })();
   },
@@ -181,7 +190,6 @@ chrome.webRequest.onHeadersReceived.addListener(
   ['responseHeaders']
 );
 
-// Reset media list when navigating to another page / SPA video in the same tab
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (tab.url && tab.url.startsWith(chrome.runtime.getURL(''))) return;
 
@@ -206,27 +214,24 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   })();
 });
 
-// Keep badge synced when switching tabs
 chrome.tabs.onActivated.addListener(async ({ tabId }) => {
   const state = await getTabState(tabId);
-  updateBadge(tabId, state.items.length);
+  const visibleCount = state.items.filter((it) => !it.isAdOrPreview).length;
+  updateBadge(tabId, visibleCount);
 });
 
-// Cleanup closed tabs
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   tabMemory.delete(tabId);
   writeQueue.delete(tabId);
   await sessionStore.remove(getStorageKey(tabId));
 });
 
-// RPC messages from popup / downloader
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return false;
 
   if (msg.type === 'GET_TAB_MEDIA') {
     (async () => {
-      const tabId = msg.tabId;
-      const state = await getTabState(tabId);
+      const state = await getTabState(msg.tabId);
       sendResponse({ ok: true, state });
     })();
     return true;
