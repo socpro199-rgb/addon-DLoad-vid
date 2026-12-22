@@ -22,7 +22,8 @@ let currentTabState = null;
 let showFiltered = false;
 let loadToken = 0;
 
-const mp4MetaCache = new Map();
+// Cache thumbnails & metadata during popup session
+const mediaMetaCache = new Map();
 let activeThumbProbes = 0;
 const thumbQueue = [];
 
@@ -142,6 +143,32 @@ function urlMatchesList(url, list) {
   return Array.isArray(list) && list.some((entry) => urlsLikelyMatch(url, entry));
 }
 
+function isCanvasMostlyBlack(canvas) {
+  try {
+    const sampleW = 48;
+    const sampleH = 27;
+    const tmp = document.createElement('canvas');
+    tmp.width = sampleW;
+    tmp.height = sampleH;
+    const tctx = tmp.getContext('2d');
+    tctx.drawImage(canvas, 0, 0, sampleW, sampleH);
+    const { data } = tctx.getImageData(0, 0, sampleW, sampleH);
+    let totalLuma = 0;
+    let brightPixels = 0;
+    const pixels = sampleW * sampleH;
+    for (let i = 0; i < data.length; i += 4) {
+      const luma = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      totalLuma += luma;
+      if (luma > 28) brightPixels++;
+    }
+    const avgLuma = totalLuma / pixels;
+    const brightRatio = brightPixels / pixels;
+    return avgLuma < 14 && brightRatio < 0.08;
+  } catch {
+    return false;
+  }
+}
+
 async function inspectPagePlayers(tabId) {
   const emptyInfo = {
     mainVideoSrcs: [],
@@ -154,6 +181,27 @@ async function inspectPagePlayers(tabId) {
   if (!chrome.scripting?.executeScript || tabId < 0) return emptyInfo;
 
   const collector = () => {
+    function isBlack(canvas) {
+      try {
+        const tmp = document.createElement('canvas');
+        tmp.width = 48;
+        tmp.height = 27;
+        const tctx = tmp.getContext('2d');
+        tctx.drawImage(canvas, 0, 0, 48, 27);
+        const data = tctx.getImageData(0, 0, 48, 27).data;
+        let total = 0;
+        let bright = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          const l = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          total += l;
+          if (l > 28) bright++;
+        }
+        return total / (48 * 27) < 14 && bright / (48 * 27) < 0.08;
+      } catch {
+        return false;
+      }
+    }
+
     const videos = [...document.querySelectorAll('video')];
     const items = [];
 
@@ -188,13 +236,15 @@ async function inspectPagePlayers(tabId) {
       if (!isTinyOrHover && v.readyState >= 2 && v.videoWidth >= 160 && v.videoHeight >= 90) {
         try {
           const canvas = document.createElement('canvas');
-          canvas.width = 192;
-          canvas.height = Math.max(90, Math.round((v.videoHeight / v.videoWidth) * 192));
+          canvas.width = 224;
+          canvas.height = Math.max(100, Math.round((v.videoHeight / v.videoWidth) * 224));
           const ctx = canvas.getContext('2d');
           ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-          snapshot = canvas.toDataURL('image/jpeg', 0.72);
+          if (!isBlack(canvas)) {
+            snapshot = canvas.toDataURL('image/jpeg', 0.78);
+          }
         } catch {
-          // CORS-tainted canvas, fallback to poster/og:image
+          // CORS-tainted canvas
         }
       }
 
@@ -298,84 +348,230 @@ function pumpThumbQueue() {
   }
 }
 
-function probeMp4VideoMeta(url, useCors = true) {
+function waitForEvent(target, eventName, timeoutMs = 4000) {
   return new Promise((resolve) => {
-    const video = document.createElement('video');
-    video.muted = true;
-    video.playsInline = true;
-    video.preload = 'metadata';
-    if (useCors) video.crossOrigin = 'anonymous';
-
-    let settled = false;
-    const finish = (meta) => {
-      if (settled) return;
-      settled = true;
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
       clearTimeout(timer);
-      video.onloadedmetadata = null;
-      video.onseeked = null;
-      video.onerror = null;
-      try {
-        video.pause();
-        video.removeAttribute('src');
-        video.load();
-      } catch {
-        // ignore
-      }
-      resolve(meta);
+      target.removeEventListener(eventName, onOk);
+      target.removeEventListener('error', onErr);
+      resolve(ok);
     };
-
-    const timer = setTimeout(() => finish({ duration: 0, width: 0, height: 0, thumb: '' }), 5000);
-
-    video.onloadedmetadata = () => {
-      const duration = Number.isFinite(video.duration) ? video.duration : 0;
-      const width = video.videoWidth || 0;
-      const height = video.videoHeight || 0;
-      if (!useCors || width === 0 || height === 0) {
-        finish({ duration, width, height, thumb: '' });
-        return;
-      }
-      const targetTime = duration > 2 ? Math.min(2, duration * 0.2) : 0.1;
-      try {
-        video.currentTime = targetTime;
-      } catch {
-        finish({ duration, width, height, thumb: '' });
-      }
-    };
-
-    video.onseeked = () => {
-      const duration = Number.isFinite(video.duration) ? video.duration : 0;
-      const width = video.videoWidth || 0;
-      const height = video.videoHeight || 0;
-      let thumb = '';
-      try {
-        const canvas = document.createElement('canvas');
-        canvas.width = 192;
-        canvas.height = Math.max(108, Math.round((height / width) * 192));
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        thumb = canvas.toDataURL('image/jpeg', 0.72);
-      } catch {
-        thumb = '';
-      }
-      finish({ duration, width, height, thumb });
-    };
-
-    video.onerror = () => {
-      finish({ duration: 0, width: 0, height: 0, thumb: '', error: true });
-    };
-
-    video.src = url;
+    const onOk = () => finish(true);
+    const onErr = () => finish(false);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    target.addEventListener(eventName, onOk, { once: true });
+    target.addEventListener('error', onErr, { once: true });
   });
 }
 
-async function getMp4MetaWithFallback(url) {
-  if (mp4MetaCache.has(url)) return mp4MetaCache.get(url);
-  let meta = await probeMp4VideoMeta(url, true);
-  if (meta.error) {
-    meta = await probeMp4VideoMeta(url, false);
+function drawFrameFromVideo(video) {
+  const width = video.videoWidth || 0;
+  const height = video.videoHeight || 0;
+  if (width === 0 || height === 0) return { thumb: '', isBlack: true };
+
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 224;
+    canvas.height = Math.max(100, Math.round((height / width) * 224));
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const black = isCanvasMostlyBlack(canvas);
+    return {
+      thumb: black ? '' : canvas.toDataURL('image/jpeg', 0.78),
+      isBlack: black,
+    };
+  } catch {
+    return { thumb: '', isBlack: false, tainted: true };
   }
-  mp4MetaCache.set(url, meta);
+}
+
+function cleanupVideoEl(video) {
+  try {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+  } catch {
+    // ignore
+  }
+}
+
+async function probeVideoFrame(url, { useCors = true, isSegmentBlob = false } = {}) {
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'auto';
+  if (useCors && !isSegmentBlob) {
+    video.crossOrigin = 'anonymous';
+  }
+
+  try {
+    video.src = url;
+    const loaded = await waitForEvent(video, 'loadedmetadata', 5500);
+    if (!loaded) {
+      return { duration: 0, width: 0, height: 0, thumb: '', error: true };
+    }
+
+    const duration = Number.isFinite(video.duration) ? video.duration : 0;
+    const width = video.videoWidth || 0;
+    const height = video.videoHeight || 0;
+
+    if ((!useCors && !isSegmentBlob) || width === 0 || height === 0) {
+      return { duration, width, height, thumb: '' };
+    }
+
+    // Build seek targets depending on whether this is a full MP4 or an HLS fMP4 segment
+    let targets = [];
+    if (isSegmentBlob) {
+      if (video.buffered.length > 0) {
+        const start = video.buffered.start(0);
+        const end = video.buffered.end(0);
+        const span = Math.max(0, end - start);
+        targets = [
+          start + Math.min(0.6, span * 0.25),
+          start + Math.min(1.8, span * 0.55),
+          start + Math.min(2.8, span * 0.8),
+        ];
+      } else {
+        targets = [0.2, 1.0, 2.0];
+      }
+    } else if (duration > 4) {
+      targets = [
+        Math.min(duration * 0.15, 25),
+        Math.min(duration * 0.35, 90),
+        Math.min(duration * 0.55, 180),
+      ];
+    } else {
+      targets = [Math.min(0.5, duration * 0.4)];
+    }
+
+    for (const targetTime of targets) {
+      try {
+        video.currentTime = Math.max(0, targetTime);
+      } catch {
+        // continue
+      }
+
+      // Wait for seeked or decoded data frame
+      await Promise.race([
+        waitForEvent(video, 'seeked', 3500),
+        waitForEvent(video, 'loadeddata', 3500),
+      ]);
+      // Small delay so mobile decoder flushes frame into compositor
+      await new Promise((r) => setTimeout(r, 90));
+
+      const frame = drawFrameFromVideo(video);
+      if (frame.tainted) {
+        return { duration, width, height, thumb: '' };
+      }
+      if (frame.thumb) {
+        return { duration, width, height, thumb: frame.thumb };
+      }
+    }
+
+    // Final attempt: briefly play muted for 150ms to wake mobile decoder
+    try {
+      await video.play();
+      await new Promise((r) => setTimeout(r, 180));
+      video.pause();
+      const frame = drawFrameFromVideo(video);
+      if (frame.thumb) {
+        return { duration, width, height, thumb: frame.thumb };
+      }
+    } catch {
+      // ignore autoplay failure
+    }
+
+    return { duration, width, height, thumb: '' };
+  } finally {
+    cleanupVideoEl(video);
+  }
+}
+
+async function getMp4MetaWithFallback(url) {
+  const key = `mp4:${url}`;
+  if (mediaMetaCache.has(key)) return mediaMetaCache.get(key);
+
+  let meta = await probeVideoFrame(url, { useCors: true });
+  if (meta.error) {
+    meta = await probeVideoFrame(url, { useCors: false });
+  }
+  mediaMetaCache.set(key, meta);
   return meta;
+}
+
+async function extractFmp4ThumbnailFromMedia(media) {
+  if (!media?.hasInitMap || !media.initMapUrl || !media.segments?.length) {
+    return '';
+  }
+
+  let initBuf;
+  try {
+    const initRes = await fetch(media.initMapUrl, { credentials: 'include' });
+    if (!initRes.ok) return '';
+    initBuf = new Uint8Array(await initRes.arrayBuffer());
+  } catch {
+    return '';
+  }
+
+  const total = media.segments.length;
+  const candidateGroups = [];
+  if (total >= 8) {
+    candidateGroups.push([Math.floor(total * 0.12)]);
+    candidateGroups.push([Math.floor(total * 0.35)]);
+    candidateGroups.push([Math.floor(total * 0.6)]);
+  }
+  if (total >= 2) {
+    candidateGroups.push([0, 1]);
+  } else {
+    candidateGroups.push([0]);
+  }
+
+  const seen = new Set();
+  for (const group of candidateGroups) {
+    const gKey = group.join(',');
+    if (seen.has(gKey)) continue;
+    seen.add(gKey);
+
+    const segBuffers = [];
+    let ok = true;
+    for (const idx of group) {
+      try {
+        const r = await fetch(media.segments[idx], { credentials: 'include' });
+        if (!r.ok) {
+          ok = false;
+          break;
+        }
+        segBuffers.push(new Uint8Array(await r.arrayBuffer()));
+      } catch {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok || segBuffers.length === 0) continue;
+
+    const blob = new Blob([initBuf, ...segBuffers], { type: 'video/mp4' });
+    const blobUrl = URL.createObjectURL(blob);
+    try {
+      const res = await probeVideoFrame(blobUrl, { useCors: false, isSegmentBlob: true });
+      if (res.thumb) return res.thumb;
+    } finally {
+      URL.revokeObjectURL(blobUrl);
+    }
+  }
+
+  return '';
+}
+
+async function getHlsThumbnail(cacheKey, targetMedia) {
+  if (mediaMetaCache.has(cacheKey)) {
+    return mediaMetaCache.get(cacheKey);
+  }
+  const thumb = await extractFmp4ThumbnailFromMedia(targetMedia);
+  mediaMetaCache.set(cacheKey, thumb);
+  return thumb;
 }
 
 function setThumbImage(thumbBox, imgSrc, durationSec, placeholderText) {
@@ -421,14 +617,12 @@ function createCardShell(item, playerInfo, isMainPlayer, filterReason) {
   thumbBox.className = 'thumb-box';
   const placeholder = document.createElement('div');
   placeholder.className = 'thumb-placeholder';
-  placeholder.textContent = item.isAudioHint
-    ? 'AUDIO'
-    : item.resolution || item.type.toUpperCase();
+  placeholder.textContent = item.isAudioHint ? 'AUDIO' : 'Đang tách\nảnh...';
   thumbBox.appendChild(placeholder);
 
-  const initialPoster = playerInfo.snapshotDataUrl || playerInfo.posterUrl || '';
-  if (initialPoster && (isMainPlayer || item.type === 'm3u8') && !item.isAudioHint) {
-    setThumbImage(thumbBox, initialPoster, isMainPlayer ? playerInfo.mainDuration : 0);
+  // Only show cached valid poster immediately if we don't have a dark frame
+  if (playerInfo.snapshotDataUrl && isMainPlayer && !item.isAudioHint) {
+    setThumbImage(thumbBox, playerInfo.snapshotDataUrl, playerInfo.mainDuration);
   }
 
   const infoCol = document.createElement('div');
@@ -512,6 +706,7 @@ async function analyzeItem(item, playerInfo) {
       const master = parseMasterPlaylist(text, item.url);
       if (master.isMaster) {
         analysis.master = master;
+        // Pick lowest-resolution variant for fast, tiny thumbnail segment download
         const sampleVariant = master.variants[master.variants.length - 1] || master.variants[0];
         if (sampleVariant) {
           try {
@@ -589,6 +784,21 @@ async function renderItems(state, token) {
     analyzed.push(await analyzeItem(item, playerInfo));
   }
   if (token !== loadToken) return;
+
+  // Hide duplicate child media playlists already listed inside a master playlist
+  const childVariantUrls = [];
+  for (const a of analyzed) {
+    if (a.master?.variants) {
+      for (const v of a.master.variants) {
+        childVariantUrls.push(v.url);
+      }
+    }
+  }
+  for (const a of analyzed) {
+    if (!a.master && !a.filterReason && urlMatchesList(a.item.url, childVariantUrls)) {
+      a.filterReason = 'Đã có trong DS trên';
+    }
+  }
 
   analyzed.sort((a, b) => {
     if (a.isMainPlayer !== b.isMainPlayer) return a.isMainPlayer ? -1 : 1;
@@ -791,6 +1001,24 @@ async function renderItems(state, token) {
     }
 
     mediaListEl.appendChild(card);
+
+    // Extract a real thumbnail directly from this HLS link's own video segment!
+    const thumbTargetMedia = sampleMedia || media;
+    if (!item.isAudioHint && thumbTargetMedia && !thumbTargetMedia.encrypted) {
+      enqueueThumbProbe(async () => {
+        if (token !== loadToken) return;
+        const extracted = await getHlsThumbnail(`hls:${item.url}`, thumbTargetMedia);
+        if (token !== loadToken) return;
+
+        const fallback = playerInfo.snapshotDataUrl || playerInfo.posterUrl || '';
+        const finalImg = extracted || fallback;
+        const label = item.resolution || 'HLS';
+        setThumbImage(thumbBox, finalImg, duration, label);
+      });
+    } else {
+      const fallback = playerInfo.snapshotDataUrl || playerInfo.posterUrl || '';
+      setThumbImage(thumbBox, item.isAudioHint ? '' : fallback, duration, item.isAudioHint ? 'AUDIO' : 'HLS');
+    }
   }
 
   setStatus(
@@ -828,7 +1056,7 @@ refreshBtn.addEventListener('click', () => {
 clearBtn.addEventListener('click', () => {
   if (!activeTab) return;
   showFiltered = false;
-  mp4MetaCache.clear();
+  mediaMetaCache.clear();
   chrome.runtime.sendMessage(
     {
       type: 'CLEAR_TAB_MEDIA',
