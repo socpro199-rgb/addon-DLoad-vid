@@ -1,0 +1,14 @@
+{
+  "name": "mobile-hls-mp4-downloader",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node scripts/test-parser.mjs",
+    "build": "node scripts/build.mjs"
+  },
+  "dependencies": {
+    "@ffmpeg/core": "0.12.10",
+    "@ffmpeg/ffmpeg": "0.12.15"
+  }
+}
