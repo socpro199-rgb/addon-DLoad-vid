@@ -137,7 +137,7 @@ for (const file of ['ffmpeg-core.js', 'ffmpeg-core.wasm']) {
   fs.copyFileSync(srcFile, path.join(VENDOR_FFMPEG, file));
 }
 
-// Sanity check that UMD ffmpeg-core.js exposes createFFmpegCore
+// Verify UMD ffmpeg-core.js exports createFFmpegCore
 const coreJsText = fs.readFileSync(path.join(VENDOR_FFMPEG, 'ffmpeg-core.js'), 'utf8');
 if (!coreJsText.includes('createFFmpegCore')) {
   throw new Error('vendored ffmpeg-core.js does not export createFFmpegCore');
