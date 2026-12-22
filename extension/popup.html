@@ -1,4 +1,21 @@
-<section class="controls">
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mobile Video Downloader</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="header">
+    <div class="title-wrap">
+      <h1>Quản lý tải Video</h1>
+      <div id="tabTitle" class="tab-title">Đang đọc tab hiện tại...</div>
+    </div>
+    <button id="refreshBtn" class="icon-btn" title="Làm mới danh sách">↻</button>
+  </header>
+
+  <section class="controls">
     <div class="control-label">Số luồng tải:</div>
     <div class="thread-group" id="threadGroup">
       <button class="thread-btn" data-parts="1" title="1 luồng duy nhất (không chia nhỏ)">1</button>
@@ -8,3 +25,16 @@
       <button class="thread-btn" data-parts="8">8</button>
     </div>
   </section>
+
+  <main id="mediaList" class="media-list">
+    <div class="empty">Chưa phát hiện video MP4 / M3U8 nào trong tab này.<br />Hãy bấm phát video rồi mở lại addon.</div>
+  </main>
+
+  <footer class="footer">
+    <span id="statusText">Sẵn sàng</span>
+    <button id="clearBtn" class="link-btn">Xóa DS tab</button>
+  </footer>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
