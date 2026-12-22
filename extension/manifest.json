@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Mobile HLS/MP4 Video Downloader",
-  "version": "1.0.0",
-  "description": "Tự động bắt link MP4/M3U8 theo từng tab, tự gộp luồng âm thanh HLS tách rời sang MP4 và tải đa luồng 2/4/6/8 phần trên trình duyệt Chromium Android 10+.",
+  "version": "1.1.0",
+  "description": "Tự động bắt link MP4/M3U8 chính thức từ player, lọc quảng cáo/video ngắn, hiển thị ảnh thu nhỏ, gộp âm thanh HLS sang MP4 và tải 1/2/4/6/8 luồng trên Android 10+.",
   "permissions": [
     "tabs",
     "webRequest",
     "storage",
     "downloads",
-    "declarativeNetRequest"
+    "declarativeNetRequest",
+    "scripting"
   ],
   "host_permissions": [
     "<all_urls>"
