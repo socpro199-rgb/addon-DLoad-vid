@@ -67,6 +67,35 @@ body {
   cursor: pointer;
 }
 
+.bubble-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  background: #132036;
+  border-bottom: 1px solid #334155;
+}
+
+.bubble-toggle {
+  min-width: 96px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid #475569;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  color: #cbd5e1;
+  background: #0f172a;
+}
+
+.bubble-toggle.on {
+  background: #059669;
+  border-color: #10b981;
+  color: #ffffff;
+}
+
 .controls {
   display: flex;
   align-items: center;
