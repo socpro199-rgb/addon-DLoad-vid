@@ -1,3 +1,5 @@
+export const MIN_MAIN_DURATION_SECONDS = 25;
+
 export function parseAttributes(attrString) {
   const attrs = {};
   const regex = /([A-Z0-9-]+)=("([^"]*)"|[^,]*)/g;
@@ -79,7 +81,6 @@ export function parseMasterPlaylist(text, baseUrl) {
     }
   }
 
-  // Pair each video variant with matching separate audio track if present
   for (const v of variants) {
     let matched = null;
     if (v.audioGroup) {
@@ -96,7 +97,6 @@ export function parseMasterPlaylist(text, baseUrl) {
     }
   }
 
-  // Sort highest resolution / bitrate first
   variants.sort((a, b) => b.height - a.height || b.bandwidth - a.bandwidth);
 
   return {
@@ -158,6 +158,41 @@ export function isLikelyAudioPlaylist(url) {
   return /(^|\/|_|-|\.)(audio|sound|aac|mp4a|track_a|eng|vie)([\/_\-.]|$)/i.test(url);
 }
 
+export function isLikelyAdOrPreviewUrl(urlStr) {
+  const raw = String(urlStr || '').toLowerCase();
+  if (!raw) return false;
+
+  if (
+    /(doubleclick\.net|googlesyndication\.com|googleadservices\.com|imasdk\.googleapis\.com|exoclick|trafficjunky|juicyads|tsyndicate|popads|adserver|adnxs\.com|taboola|outbrain)/i.test(
+      raw
+    )
+  ) {
+    return true;
+  }
+
+  let pathAndQuery = raw;
+  try {
+    const u = new URL(raw);
+    pathAndQuery = `${u.pathname}${u.search}`;
+  } catch {
+    // keep raw string
+  }
+
+  if (
+    /(?:^|[\/_.\-?=&])(previews?|teasers?|trailers?|thumbs?|thumbnails?|storyboards?|sprites?|preroll|midroll|postroll|vast|vmap|vpaid|popunder|hovervideo|mini_?video)(?:[\/_.\-?=&]|$)/i.test(
+      pathAndQuery
+    )
+  ) {
+    return true;
+  }
+
+  if (/(\/ads\/|\/adv\/|\/advert\/|[?&](ad|ads|preview|thumb|teaser)=1\b)/i.test(pathAndQuery)) {
+    return true;
+  }
+
+  return false;
+}
+
 export function extractResolutionFromText(text) {
   const str = String(text || '');
   const dim = str.match(/(\d{3,4})x(\d{3,4})/i);
@@ -202,6 +237,18 @@ export function formatBytes(bytes) {
     idx++;
   }
   return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
+export function formatDuration(seconds) {
+  const total = Math.floor(Number(seconds));
+  if (!Number.isFinite(total) || total <= 0) return '';
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
 export function normalizePageKey(urlStr) {
