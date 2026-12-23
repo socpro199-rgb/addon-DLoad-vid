@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -19,10 +22,10 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Install dependencies (ffmpeg.wasm)
+      - name: Install dependencies (@ffmpeg/core)
         run: npm install --no-audit --no-fund
 
-      - name: Run unit tests (HLS parser, audio pairing, sanitizer, splitter)
+      - name: Run unit tests
         run: npm test
 
       - name: Build & validate extension package
@@ -42,3 +45,18 @@ jobs:
           path: mobile-hls-mp4-downloader.zip
           retention-days: 7
           if-no-files-found: error
+
+      - name: Publish ZIP to GitHub Release (dễ tải trên điện thoại)
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="latest"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" mobile-hls-mp4-downloader.zip --clobber
+          else
+            gh release create "$TAG" mobile-hls-mp4-downloader.zip \
+              --title "Bản build mới nhất (v2.0.0)" \
+              --notes "Bấm vào mobile-hls-mp4-downloader.zip ở mục Assets bên dưới để tải về điện thoại." \
+              --latest
+          fi
