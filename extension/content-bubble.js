@@ -10,10 +10,16 @@
 
   let isEnabled = true;
   let videoCount = 0;
-  let posRatio = { rx: 0.98, ry: 0.72 }; // mặc định: cạnh phải, phía dưới một chút
+  let myTabId = -1;
+  let posRatio = { rx: 0.98, ry: 0.72 };
+  let isPanelOpen = false;
+
   let hostEl = null;
+  let bubbleWrapEl = null;
   let badgeEl = null;
   let buttonEl = null;
+  let overlayEl = null;
+  let iframeEl = null;
 
   function clampPosition(left, top) {
     const maxLeft = Math.max(EDGE_MARGIN, window.innerWidth - BUBBLE_SIZE - EDGE_MARGIN);
@@ -25,14 +31,14 @@
   }
 
   function applyRatioPosition() {
-    if (!hostEl) return;
+    if (!bubbleWrapEl) return;
     const availW = Math.max(0, window.innerWidth - BUBBLE_SIZE - EDGE_MARGIN * 2);
     const availH = Math.max(0, window.innerHeight - BUBBLE_SIZE - EDGE_MARGIN * 2);
     const left = EDGE_MARGIN + availW * Math.min(1, Math.max(0, posRatio.rx));
     const top = EDGE_MARGIN + availH * Math.min(1, Math.max(0, posRatio.ry));
     const clamped = clampPosition(left, top);
-    hostEl.style.left = `${clamped.left}px`;
-    hostEl.style.top = `${clamped.top}px`;
+    bubbleWrapEl.style.left = `${clamped.left}px`;
+    bubbleWrapEl.style.top = `${clamped.top}px`;
   }
 
   function saveRatioFromPixels(left, top) {
@@ -45,7 +51,7 @@
     try {
       chrome.storage.local.set({ [POS_KEY]: posRatio });
     } catch {
-      // ignore if extension context invalidated
+      // ignore
     }
   }
 
@@ -53,6 +59,9 @@
     if (!hostEl) return;
     const inFullscreen = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
     hostEl.style.display = isEnabled && !inFullscreen ? 'block' : 'none';
+    if (inFullscreen && isPanelOpen) {
+      closePanel();
+    }
   }
 
   function updateBadge(count) {
@@ -69,21 +78,70 @@
     }
   }
 
-  function createBubble() {
+  function openPanel() {
+    if (!overlayEl || !iframeEl) return;
+    const buildUrl = (tabId) => {
+      const qs = new URLSearchParams({ embedded: '1' });
+      if (tabId >= 0) qs.set('sourceTab', String(tabId));
+      return chrome.runtime.getURL(`popup.html?${qs.toString()}`);
+    };
+
+    const nextSrc = buildUrl(myTabId);
+    if (iframeEl.src !== nextSrc) {
+      iframeEl.src = nextSrc;
+    } else {
+      try {
+        iframeEl.contentWindow?.postMessage({ type: 'MOBILE_DL_REFRESH' }, '*');
+      } catch {
+        // ignore
+      }
+    }
+
+    isPanelOpen = true;
+    overlayEl.classList.add('open');
+  }
+
+  function closePanel() {
+    if (!overlayEl) return;
+    isPanelOpen = false;
+    overlayEl.classList.remove('open');
+  }
+
+  function togglePanel() {
+    if (isPanelOpen) {
+      closePanel();
+    } else {
+      if (myTabId < 0) {
+        try {
+          chrome.runtime.sendMessage({ type: 'GET_MY_TAB_ID' }, (res) => {
+            if (!chrome.runtime.lastError && res?.ok) {
+              myTabId = res.tabId;
+            }
+            openPanel();
+          });
+          return;
+        } catch {
+          // fall through
+        }
+      }
+      openPanel();
+    }
+  }
+
+  function createUI() {
     if (hostEl || !document.documentElement) return;
 
     hostEl = document.createElement('div');
     hostEl.id = '__mobile-dl-bubble-host';
     hostEl.style.cssText = [
       'position: fixed',
+      'inset: 0',
       'z-index: 2147483647',
-      `width: ${BUBBLE_SIZE}px`,
-      `height: ${BUBBLE_SIZE}px`,
+      'pointer-events: none',
       'margin: 0',
       'padding: 0',
       'border: none',
       'background: transparent',
-      'pointer-events: auto',
       'display: none',
     ].join(';');
 
@@ -93,20 +151,22 @@
       :host {
         all: initial;
       }
-      .wrap {
-        position: relative;
+      .bubble-wrap {
+        position: fixed;
         width: ${BUBBLE_SIZE}px;
         height: ${BUBBLE_SIZE}px;
+        pointer-events: auto;
         user-select: none;
         -webkit-user-select: none;
+        z-index: 2;
       }
       .bubble {
         width: 100%;
         height: 100%;
-        border: 2px solid rgba(255, 255, 255, 0.85);
+        border: 2px solid rgba(255, 255, 255, 0.88);
         border-radius: 50%;
-        background: linear-gradient(135deg, rgba(37, 99, 235, 0.92), rgba(8, 145, 178, 0.92));
-        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42);
+        background: linear-gradient(135deg, rgba(37, 99, 235, 0.94), rgba(8, 145, 178, 0.94));
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
         display: flex;
         align-items: center;
         justify-content: center;
@@ -116,13 +176,12 @@
         touch-action: none;
         -webkit-tap-highlight-color: transparent;
         transition: transform 0.12s ease, opacity 0.15s ease;
-        opacity: 0.86;
+        opacity: 0.88;
       }
       .bubble.has-video {
         background: linear-gradient(135deg, rgba(16, 185, 129, 0.96), rgba(37, 99, 235, 0.96));
-        opacity: 0.96;
+        opacity: 0.97;
       }
-      .bubble:active,
       .bubble.dragging {
         cursor: grabbing;
         transform: scale(1.08);
@@ -142,7 +201,7 @@
         padding: 0 4px;
         border-radius: 999px;
         background: #ef4444;
-        color: #ffffff;
+        color: #fff;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
         font-size: 10px;
         font-weight: 800;
@@ -155,15 +214,49 @@
       .badge.show {
         display: block;
       }
+      .overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 3;
+        background: rgba(2, 6, 23, 0.56);
+        backdrop-filter: blur(2px);
+        -webkit-backdrop-filter: blur(2px);
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 10px;
+        pointer-events: auto;
+      }
+      .overlay.open {
+        display: flex;
+      }
+      .panel {
+        width: min(96vw, 430px);
+        height: min(82vh, 690px);
+        background: #0f172a;
+        border: 1px solid #334155;
+        border-radius: 14px;
+        overflow: hidden;
+        box-shadow: 0 14px 40px rgba(0, 0, 0, 0.65);
+        display: flex;
+        flex-direction: column;
+      }
+      .popup-frame {
+        width: 100%;
+        height: 100%;
+        border: none;
+        display: block;
+        background: #0f172a;
+      }
     `;
 
-    const wrap = document.createElement('div');
-    wrap.className = 'wrap';
+    bubbleWrapEl = document.createElement('div');
+    bubbleWrapEl.className = 'bubble-wrap';
 
     buttonEl = document.createElement('button');
     buttonEl.type = 'button';
     buttonEl.className = 'bubble';
-    buttonEl.title = 'Mở nhanh trình tải video (kéo để di chuyển)';
+    buttonEl.title = 'Chạm để mở popup tải video (kéo để di chuyển)';
     buttonEl.innerHTML = `
       <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
         <path d="M12 4v11"></path>
@@ -175,13 +268,33 @@
     badgeEl = document.createElement('span');
     badgeEl.className = 'badge';
 
-    wrap.appendChild(buttonEl);
-    wrap.appendChild(badgeEl);
+    bubbleWrapEl.appendChild(buttonEl);
+    bubbleWrapEl.appendChild(badgeEl);
+
+    overlayEl = document.createElement('div');
+    overlayEl.className = 'overlay';
+
+    const panel = document.createElement('div');
+    panel.className = 'panel';
+
+    iframeEl = document.createElement('iframe');
+    iframeEl.className = 'popup-frame';
+    iframeEl.allow = 'clipboard-write';
+
+    panel.appendChild(iframeEl);
+    overlayEl.appendChild(panel);
+
+    overlayEl.addEventListener('click', (e) => {
+      if (e.target === overlayEl) {
+        closePanel();
+      }
+    });
+
     shadow.appendChild(style);
-    shadow.appendChild(wrap);
+    shadow.appendChild(bubbleWrapEl);
+    shadow.appendChild(overlayEl);
     document.documentElement.appendChild(hostEl);
 
-    // Drag & tap handling with Pointer Events (works smoothly for touch & mouse)
     let pointerId = null;
     let startX = 0;
     let startY = 0;
@@ -194,7 +307,7 @@
       pointerId = e.pointerId;
       startX = e.clientX;
       startY = e.clientY;
-      const rect = hostEl.getBoundingClientRect();
+      const rect = bubbleWrapEl.getBoundingClientRect();
       origLeft = rect.left;
       origTop = rect.top;
       moved = false;
@@ -216,8 +329,8 @@
       if (moved) {
         e.preventDefault();
         const clamped = clampPosition(origLeft + dx, origTop + dy);
-        hostEl.style.left = `${clamped.left}px`;
-        hostEl.style.top = `${clamped.top}px`;
+        bubbleWrapEl.style.left = `${clamped.left}px`;
+        bubbleWrapEl.style.top = `${clamped.top}px`;
       }
     });
 
@@ -235,15 +348,10 @@
       }
 
       if (wasMoved) {
-        const rect = hostEl.getBoundingClientRect();
+        const rect = bubbleWrapEl.getBoundingClientRect();
         saveRatioFromPixels(rect.left, rect.top);
       } else {
-        // Short tap -> open addon popup targeting this exact tab
-        try {
-          chrome.runtime.sendMessage({ type: 'OPEN_POPUP_FOR_TAB' });
-        } catch {
-          // ignore
-        }
+        togglePanel();
       }
     };
 
@@ -255,11 +363,15 @@
     updateVisibility();
   }
 
-  function requestInitialCount() {
+  function initState() {
     try {
+      chrome.runtime.sendMessage({ type: 'GET_MY_TAB_ID' }, (res) => {
+        if (!chrome.runtime.lastError && res?.ok) {
+          myTabId = res.tabId;
+        }
+      });
       chrome.runtime.sendMessage({ type: 'GET_TAB_MEDIA_COUNT' }, (res) => {
-        if (chrome.runtime.lastError) return;
-        if (res?.ok) {
+        if (!chrome.runtime.lastError && res?.ok) {
           updateBadge(res.count);
         }
       });
@@ -268,13 +380,16 @@
     }
   }
 
-  // Load saved toggle state & position
-  chrome.storage.local.get([ENABLED_KEY, POS_KEY], (res) => {
-    if (typeof res[ENABLED_KEY] === 'boolean') {
-      isEnabled = res[ENABLED_KEY];
-    } else {
-      isEnabled = true;
+  window.addEventListener('message', (e) => {
+    if (iframeEl && e.source === iframeEl.contentWindow) {
+      if (e.data?.type === 'MOBILE_DL_CLOSE_POPUP') {
+        closePanel();
+      }
     }
+  });
+
+  chrome.storage.local.get([ENABLED_KEY, POS_KEY], (res) => {
+    isEnabled = typeof res[ENABLED_KEY] === 'boolean' ? res[ENABLED_KEY] : true;
     if (
       res[POS_KEY] &&
       typeof res[POS_KEY].rx === 'number' &&
@@ -282,17 +397,17 @@
     ) {
       posRatio = res[POS_KEY];
     }
-    createBubble();
+    createUI();
     applyRatioPosition();
     updateVisibility();
-    requestInitialCount();
+    initState();
   });
 
-  // React immediately when user toggles bubble ON/OFF or drags it in another tab
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== 'local') return;
     if (changes[ENABLED_KEY]) {
       isEnabled = Boolean(changes[ENABLED_KEY].newValue);
+      if (!isEnabled && isPanelOpen) closePanel();
       updateVisibility();
     }
     if (changes[POS_KEY]?.newValue) {
@@ -304,19 +419,13 @@
     }
   });
 
-  // Receive live detected video count updates from background.js
   chrome.runtime.onMessage.addListener((msg) => {
     if (msg?.type === 'BUBBLE_BADGE_UPDATE') {
       updateBadge(msg.count);
     }
   });
 
-  // Keep bubble inside screen on orientation change / resize
-  window.addEventListener('resize', () => {
-    applyRatioPosition();
-  });
-
-  // Hide bubble automatically during fullscreen video playback
+  window.addEventListener('resize', applyRatioPosition);
   document.addEventListener('fullscreenchange', updateVisibility);
   document.addEventListener('webkitfullscreenchange', updateVisibility);
 })();
