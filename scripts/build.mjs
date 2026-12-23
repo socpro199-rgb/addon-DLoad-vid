@@ -117,11 +117,9 @@ function collectJsFiles(dir, ignorePrefix) {
   return results;
 }
 
-// 1. Clean & copy extension source
 fs.rmSync(DIST_DIR, { recursive: true, force: true });
 copyDir(SRC_DIR, DIST_DIR);
 
-// 2. Vendor @ffmpeg/core UMD directly (no Web Worker wrapper)
 fs.mkdirSync(VENDOR_FFMPEG, { recursive: true });
 const coreUmdDir = path.join(ROOT, 'node_modules', '@ffmpeg', 'core', 'dist', 'umd');
 
@@ -142,13 +140,11 @@ if (!coreJsText.includes('createFFmpegCore')) {
   throw new Error('vendored ffmpeg-core.js does not export createFFmpegCore');
 }
 
-// 3. Generate PNG icons
 fs.mkdirSync(ICONS_DIR, { recursive: true });
 for (const size of [16, 48, 128]) {
   fs.writeFileSync(path.join(ICONS_DIR, `icon${size}.png`), generateDownloadIconPng(size));
 }
 
-// 4. Validate manifest.json
 const manifestPath = path.join(DIST_DIR, 'manifest.json');
 const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 if (manifest.manifest_version !== 3) {
@@ -159,16 +155,27 @@ for (const iconPath of Object.values(manifest.icons || {})) {
     throw new Error(`Icon referenced in manifest missing: ${iconPath}`);
   }
 }
-for (const rel of [manifest.background?.service_worker, manifest.action?.default_popup]) {
+for (const rel of [
+  manifest.background?.service_worker,
+  manifest.action?.default_popup,
+  'offscreen.html',
+  'offscreen.js',
+]) {
   if (rel && !fs.existsSync(path.join(DIST_DIR, rel))) {
-    throw new Error(`Manifest entry missing: ${rel}`);
+    throw new Error(`Required file missing: ${rel}`);
+  }
+}
+for (const cs of manifest.content_scripts || []) {
+  for (const jsFile of cs.js || []) {
+    if (!fs.existsSync(path.join(DIST_DIR, jsFile))) {
+      throw new Error(`Content script missing: ${jsFile}`);
+    }
   }
 }
 
-// 5. Syntax check all extension JS files
 const jsFiles = collectJsFiles(DIST_DIR, VENDOR_FFMPEG);
 for (const file of jsFiles) {
   execFileSync(process.execPath, ['--check', file], { stdio: 'inherit' });
 }
 
-console.log(`Build complete! Validated ${jsFiles.length} JS files and vendored direct @ffmpeg/core into dist/.`);
+console.log(`Build complete! Validated ${jsFiles.length} JS files (v${manifest.version}).`);
