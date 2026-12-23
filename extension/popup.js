@@ -12,25 +12,42 @@ const BUBBLE_ENABLED_KEY = 'floatingBubbleEnabled';
 
 const tabTitleEl = document.getElementById('tabTitle');
 const mediaListEl = document.getElementById('mediaList');
+const downloadsSectionEl = document.getElementById('downloadsSection');
 const statusTextEl = document.getElementById('statusText');
 const refreshBtn = document.getElementById('refreshBtn');
+const closeBtn = document.getElementById('closeBtn');
 const clearBtn = document.getElementById('clearBtn');
 const toggleFilteredBtn = document.getElementById('toggleFilteredBtn');
 const bubbleToggleBtn = document.getElementById('bubbleToggleBtn');
 const threadBtns = [...document.querySelectorAll('.thread-btn')];
 
-// If opened via floating bubble, lock onto the exact video tab ID passed in ?sourceTab=
 const urlParams = new URLSearchParams(location.search);
+const isEmbedded = urlParams.get('embedded') === '1';
 const rawSourceTab = urlParams.get('sourceTab');
 const lockedSourceTabId =
   rawSourceTab !== null && /^\d+$/.test(rawSourceTab) ? Number(rawSourceTab) : null;
+
+if (isEmbedded) {
+  closeBtn.classList.remove('hidden');
+  closeBtn.addEventListener('click', () => {
+    try {
+      window.parent.postMessage({ type: 'MOBILE_DL_CLOSE_POPUP' }, '*');
+    } catch {
+      window.close();
+    }
+  });
+}
 
 let activeTab = null;
 let currentParts = 4;
 let bubbleEnabled = true;
 let currentTabState = null;
+let queueState = { activeJob: null, queue: [], recent: [] };
 let showFiltered = false;
 let loadToken = 0;
+
+let lastDownloadsLayoutKey = '';
+let activeJobRefs = null;
 
 const mediaMetaCache = new Map();
 let activeThumbProbes = 0;
@@ -66,11 +83,7 @@ async function initSettings() {
   if ([1, 2, 4, 6, 8].includes(saved)) {
     currentParts = saved;
   }
-  if (typeof res[BUBBLE_ENABLED_KEY] === 'boolean') {
-    bubbleEnabled = res[BUBBLE_ENABLED_KEY];
-  } else {
-    bubbleEnabled = true;
-  }
+  bubbleEnabled = typeof res[BUBBLE_ENABLED_KEY] === 'boolean' ? res[BUBBLE_ENABLED_KEY] : true;
   updateThreadUI();
   updateBubbleToggleUI();
 }
@@ -93,8 +106,8 @@ for (const btn of threadBtns) {
     await chrome.storage.local.set({ downloadParts: currentParts });
     setStatus(
       currentParts === 1
-        ? 'Đã chọn tải 1 luồng duy nhất (không chia nhỏ)'
-        : `Đã chọn tải song song ${currentParts} phần`
+        ? 'Đã chọn tải 1 luồng duy nhất'
+        : `Đã chọn tải song song ${currentParts} luồng`
     );
   });
 }
@@ -106,6 +119,251 @@ toggleFilteredBtn.addEventListener('click', () => {
   }
 });
 
+// ---- Unified Background Download & Queue UI (IDM-style segmented bar) ----
+function getJobStatsTexts(job) {
+  const pct = Math.max(0, Math.min(100, Number(job.percent) || 0)).toFixed(1);
+  const sizeStr =
+    job.bytesTotal > 0
+      ? `${formatBytes(job.bytesDone)} / ${formatBytes(job.bytesTotal)}`
+      : formatBytes(job.bytesDone);
+  const leftText = `${pct}% • ${sizeStr}`;
+  const rightText =
+    job.speedBps > 0
+      ? `${formatBytes(job.speedBps)}/s • ${job.resolution || job.kind?.toUpperCase() || ''}`
+      : `${job.resolution || ''} • ${Number(job.parts) || 1} luồng`;
+  return { leftText, rightText };
+}
+
+function getSegmentArray(job) {
+  if (Array.isArray(job.segmentProgress) && job.segmentProgress.length > 0) {
+    return job.segmentProgress;
+  }
+  return [Number(job.percent) || 0];
+}
+
+function buildIdmBar(job) {
+  const bar = document.createElement('div');
+  bar.className = 'idm-bar';
+  if (job.status === 'completed') bar.classList.add('done');
+  if (job.status === 'error' || job.status === 'cancelled') bar.classList.add('error');
+
+  const fills = [];
+  for (const val of getSegmentArray(job)) {
+    const seg = document.createElement('div');
+    seg.className = 'idm-seg';
+    const fill = document.createElement('div');
+    fill.className = 'idm-seg-fill';
+    fill.style.width = `${Math.max(0, Math.min(100, Number(val) || 0)).toFixed(1)}%`;
+    seg.appendChild(fill);
+    bar.appendChild(seg);
+    fills.push(fill);
+  }
+
+  return { bar, fills };
+}
+
+function renderJobCard(job, isActive) {
+  const card = document.createElement('div');
+  card.className = `dl-panel-card status-${job.status}`;
+
+  const top = document.createElement('div');
+  top.className = 'dl-panel-top';
+
+  const title = document.createElement('div');
+  title.className = 'dl-panel-title';
+  title.textContent = `${job.title || 'video'}.mp4`;
+
+  const pill = document.createElement('span');
+  pill.className = 'dl-stage-pill';
+  if (job.status === 'completed') pill.classList.add('ok');
+  if (job.status === 'error' || job.status === 'cancelled') pill.classList.add('err');
+  pill.textContent = job.stageText || job.status;
+
+  top.appendChild(title);
+  top.appendChild(pill);
+  card.appendChild(top);
+
+  const { bar, fills } = buildIdmBar(job);
+  card.appendChild(bar);
+
+  const stats = document.createElement('div');
+  stats.className = 'dl-stats-row';
+  const { leftText, rightText } = getJobStatsTexts(job);
+
+  const leftSpan = document.createElement('span');
+  leftSpan.textContent = leftText;
+  const rightSpan = document.createElement('span');
+  rightSpan.textContent = rightText;
+  stats.appendChild(leftSpan);
+  stats.appendChild(rightSpan);
+  card.appendChild(stats);
+
+  if (job.error) {
+    const errDiv = document.createElement('div');
+    errDiv.className = 'dl-error-msg';
+    errDiv.textContent = job.error;
+    card.appendChild(errDiv);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'dl-actions-row';
+
+  if (
+    isActive &&
+    ['starting', 'downloading', 'downloading_audio', 'muxing', 'saving'].includes(job.status)
+  ) {
+    const cancelBtn = document.createElement('button');
+    cancelBtn.className = 'mini-btn danger';
+    cancelBtn.textContent = '✕ Hủy tải';
+    cancelBtn.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ type: 'CANCEL_ACTIVE_JOB', jobId: job.id });
+    });
+    actions.appendChild(cancelBtn);
+  } else {
+    if (job.status === 'error' || job.status === 'cancelled') {
+      const retryBtn = document.createElement('button');
+      retryBtn.className = 'mini-btn retry';
+      retryBtn.textContent = '↻ Thử lại';
+      retryBtn.addEventListener('click', () => {
+        chrome.runtime.sendMessage({ type: 'RETRY_JOB', jobId: job.id });
+      });
+      actions.appendChild(retryBtn);
+    }
+    const delBtn = document.createElement('button');
+    delBtn.className = 'mini-btn';
+    delBtn.textContent = '🗑 Xóa';
+    delBtn.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ type: 'REMOVE_RECENT_JOB', jobId: job.id });
+    });
+    actions.appendChild(delBtn);
+  }
+
+  card.appendChild(actions);
+
+  return { card, pill, fills, leftSpan, rightSpan };
+}
+
+function computeDownloadsLayoutKey(state) {
+  const activeKey = state.activeJob
+    ? `${state.activeJob.id}:${state.activeJob.status}:${getSegmentArray(state.activeJob).length}:${state.activeJob.error ? 1 : 0}`
+    : 'none';
+  const queueKey = (state.queue || []).map((j) => j.id).join(',');
+  const recentKey = (state.recent || [])
+    .slice(0, 2)
+    .map((j) => `${j.id}:${j.status}`)
+    .join(',');
+  return `${activeKey}|${queueKey}|${recentKey}`;
+}
+
+function updateActiveJobInPlace(job) {
+  if (!activeJobRefs || !job) return false;
+  const segs = getSegmentArray(job);
+  if (segs.length !== activeJobRefs.fills.length) return false;
+
+  activeJobRefs.pill.textContent = job.stageText || job.status;
+  for (let i = 0; i < segs.length; i++) {
+    activeJobRefs.fills[i].style.width = `${Math.max(0, Math.min(100, Number(segs[i]) || 0)).toFixed(1)}%`;
+  }
+  const { leftText, rightText } = getJobStatsTexts(job);
+  activeJobRefs.leftSpan.textContent = leftText;
+  activeJobRefs.rightSpan.textContent = rightText;
+  return true;
+}
+
+function renderDownloadsPanel() {
+  const { activeJob, queue, recent } = queueState || {
+    activeJob: null,
+    queue: [],
+    recent: [],
+  };
+
+  const hasContent = Boolean(activeJob) || queue.length > 0 || recent.length > 0;
+  if (!hasContent) {
+    lastDownloadsLayoutKey = '';
+    activeJobRefs = null;
+    downloadsSectionEl.classList.add('hidden');
+    downloadsSectionEl.innerHTML = '';
+    return;
+  }
+
+  const nextLayoutKey = computeDownloadsLayoutKey({ activeJob, queue, recent });
+  if (nextLayoutKey === lastDownloadsLayoutKey && activeJob && updateActiveJobInPlace(activeJob)) {
+    return;
+  }
+  if (nextLayoutKey === lastDownloadsLayoutKey && !activeJob) {
+    return;
+  }
+
+  lastDownloadsLayoutKey = nextLayoutKey;
+  activeJobRefs = null;
+  downloadsSectionEl.classList.remove('hidden');
+  downloadsSectionEl.innerHTML = '';
+
+  if (activeJob) {
+    const rendered = renderJobCard(activeJob, true);
+    activeJobRefs = rendered;
+    downloadsSectionEl.appendChild(rendered.card);
+  }
+
+  if (queue.length > 0) {
+    const qBox = document.createElement('div');
+    qBox.className = 'queue-box';
+
+    const qHead = document.createElement('div');
+    qHead.className = 'queue-heading';
+    qHead.textContent = `Hàng đợi chờ tải (${queue.length})`;
+    qBox.appendChild(qHead);
+
+    queue.forEach((item, idx) => {
+      const row = document.createElement('div');
+      row.className = 'queue-item';
+
+      const info = document.createElement('div');
+      info.className = 'queue-info';
+
+      const t = document.createElement('div');
+      t.className = 'queue-title';
+      t.textContent = `${idx + 1}. ${item.title || 'video'}.mp4`;
+
+      const sub = document.createElement('div');
+      sub.className = 'queue-sub';
+      sub.textContent = `${item.resolution || item.kind?.toUpperCase() || ''} • ${
+        Number(item.parts) || 1
+      } luồng • ${item.videoUrl}`;
+
+      info.appendChild(t);
+      info.appendChild(sub);
+
+      const delBtn = document.createElement('button');
+      delBtn.className = 'queue-del-btn';
+      delBtn.textContent = '✕ Xóa';
+      delBtn.addEventListener('click', () => {
+        chrome.runtime.sendMessage({ type: 'REMOVE_FROM_QUEUE', jobId: item.id });
+      });
+
+      row.appendChild(info);
+      row.appendChild(delBtn);
+      qBox.appendChild(row);
+    });
+
+    downloadsSectionEl.appendChild(qBox);
+  }
+
+  for (const job of recent.slice(0, 2)) {
+    downloadsSectionEl.appendChild(renderJobCard(job, false).card);
+  }
+}
+
+async function loadQueueState() {
+  chrome.runtime.sendMessage({ type: 'GET_QUEUE_STATE' }, (res) => {
+    if (res?.ok && res.state) {
+      queueState = res.state;
+      renderDownloadsPanel();
+    }
+  });
+}
+
+// ---- Video Detection & Thumbnail Logic ----
 async function fetchManifest(url) {
   const res = await fetch(url, { credentials: 'include' });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -121,24 +379,30 @@ function createBadge(text, cls) {
 
 function startDownload(payload) {
   const title = sanitizeFilename(activeTab?.title || currentTabState?.pageTitle || 'video');
+  const candidateAudioUrls = getCandidateAudioUrls();
   chrome.runtime.sendMessage(
     {
-      type: 'START_DOWNLOAD_JOB',
+      type: 'ENQUEUE_DOWNLOAD',
       job: {
         ...payload,
         title,
         parts: currentParts,
         pageUrl: activeTab?.url || currentTabState?.pageUrl || '',
         tabId: activeTab?.id ?? -1,
-        candidateAudioUrls: getCandidateAudioUrls(),
+        candidateAudioUrls,
       },
     },
     (res) => {
       if (chrome.runtime.lastError || !res?.ok) {
-        setStatus('Không thể mở trang tải về');
+        setStatus('Không thể thêm vào trình tải');
         return;
       }
-      setStatus('Đã mở trình tải nền');
+      setStatus(
+        queueState.activeJob
+          ? 'Đã thêm vào hàng đợi chờ đến lượt tải!'
+          : 'Đang tải ngầm (có thể thu gọn popup hoặc đổi tab)'
+      );
+      loadQueueState();
     }
   );
 }
@@ -192,15 +456,13 @@ function isCanvasMostlyBlack(canvas) {
       totalLuma += luma;
       if (luma > 28) brightPixels++;
     }
-    const avgLuma = totalLuma / pixels;
-    const brightRatio = brightPixels / pixels;
-    return avgLuma < 14 && brightRatio < 0.08;
+    return totalLuma / pixels < 14 && brightPixels / pixels < 0.08;
   } catch {
     return false;
   }
 }
 
-async function inspectPagePlayers(tabId) {
+function inspectPagePlayers(tabId) {
   const emptyInfo = {
     mainVideoSrcs: [],
     previewVideoSrcs: [],
@@ -209,155 +471,16 @@ async function inspectPagePlayers(tabId) {
     mainDuration: 0,
     mainFrameId: -1,
   };
-  if (!chrome.scripting?.executeScript || tabId < 0) return emptyInfo;
-
-  const collector = () => {
-    function isBlack(canvas) {
-      try {
-        const tmp = document.createElement('canvas');
-        tmp.width = 48;
-        tmp.height = 27;
-        const tctx = tmp.getContext('2d');
-        tctx.drawImage(canvas, 0, 0, 48, 27);
-        const data = tctx.getImageData(0, 0, 48, 27).data;
-        let total = 0;
-        let bright = 0;
-        for (let i = 0; i < data.length; i += 4) {
-          const l = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-          total += l;
-          if (l > 28) bright++;
-        }
-        return total / (48 * 27) < 14 && bright / (48 * 27) < 0.08;
-      } catch {
-        return false;
+  if (tabId < 0) return Promise.resolve(emptyInfo);
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage({ type: 'INSPECT_PAGE_PLAYERS', tabId }, (res) => {
+      if (chrome.runtime.lastError || !res?.ok) {
+        resolve(emptyInfo);
+        return;
       }
-    }
-
-    const videos = [...document.querySelectorAll('video')];
-    const items = [];
-
-    for (const v of videos) {
-      const rect = v.getBoundingClientRect();
-      const area = Math.max(0, rect.width) * Math.max(0, rect.height);
-      const srcs = [];
-      if (v.currentSrc && /^https?:\/\//i.test(v.currentSrc)) srcs.push(v.currentSrc);
-      if (v.src && /^https?:\/\//i.test(v.src) && !srcs.includes(v.src)) srcs.push(v.src);
-      for (const s of v.querySelectorAll('source[src]')) {
-        if (s.src && /^https?:\/\//i.test(s.src) && !srcs.includes(s.src)) {
-          srcs.push(s.src);
-        }
-      }
-
-      const dur = Number.isFinite(v.duration) ? v.duration : 0;
-      const inAdOrPreview = Boolean(
-        v.closest(
-          '[class*="preview" i], [id*="preview" i], [class*="thumb" i], [class*="teaser" i], [class*="advert" i], [class*="ad-container" i]'
-        )
-      );
-      const isTinyOrHover =
-        (rect.width > 0 && rect.width < 200) ||
-        (rect.height > 0 && rect.height < 120) ||
-        (v.loop && v.muted && dur > 0 && dur <= 25) ||
-        (dur > 0 && dur <= 25 && inAdOrPreview);
-
-      let poster = '';
-      if (v.poster && /^https?:\/\//i.test(v.poster)) poster = v.poster;
-
-      let snapshot = '';
-      if (!isTinyOrHover && v.readyState >= 2 && v.videoWidth >= 160 && v.videoHeight >= 90) {
-        try {
-          const canvas = document.createElement('canvas');
-          canvas.width = 224;
-          canvas.height = Math.max(100, Math.round((v.videoHeight / v.videoWidth) * 224));
-          const ctx = canvas.getContext('2d');
-          ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-          if (!isBlack(canvas)) {
-            snapshot = canvas.toDataURL('image/jpeg', 0.78);
-          }
-        } catch {
-          // CORS-tainted canvas
-        }
-      }
-
-      items.push({
-        area,
-        width: rect.width,
-        height: rect.height,
-        dur,
-        paused: v.paused,
-        srcs,
-        poster,
-        snapshot,
-        isTinyOrHover,
-        inAdOrPreview,
-      });
-    }
-
-    const ogImg =
-      document.querySelector('meta[property="og:image"]')?.content ||
-      document.querySelector('meta[name="twitter:image"]')?.content ||
-      '';
-
-    return {
-      isTop: window === window.top,
-      ogImage: /^https?:\/\//i.test(ogImg) ? ogImg : '',
-      items,
-    };
-  };
-
-  let results = [];
-  try {
-    results = await chrome.scripting.executeScript({
-      target: { tabId, allFrames: true },
-      func: collector,
+      resolve(res.info || emptyInfo);
     });
-  } catch {
-    try {
-      results = await chrome.scripting.executeScript({
-        target: { tabId, allFrames: false },
-        func: collector,
-      });
-    } catch {
-      return emptyInfo;
-    }
-  }
-
-  let bestVideo = null;
-  let bestFrameId = -1;
-  let topOgImage = '';
-  const previewVideoSrcs = new Set();
-
-  for (const r of results || []) {
-    const data = r?.result;
-    if (!data) continue;
-    if (data.isTop && data.ogImage) topOgImage = data.ogImage;
-
-    for (const v of data.items || []) {
-      if (v.isTinyOrHover || v.inAdOrPreview) {
-        for (const s of v.srcs) previewVideoSrcs.add(s);
-        continue;
-      }
-
-      const score =
-        v.area +
-        (v.dur > 25 ? 250000 : 0) +
-        (!v.paused ? 150000 : 0) +
-        (v.srcs.length > 0 ? 50000 : 0);
-      if (!bestVideo || score > bestVideo._score) {
-        bestVideo = { ...v, _score: score };
-        bestFrameId = typeof r.frameId === 'number' ? r.frameId : -1;
-      }
-    }
-  }
-
-  return {
-    mainVideoSrcs: bestVideo ? bestVideo.srcs : [],
-    previewVideoSrcs: [...previewVideoSrcs],
-    posterUrl: bestVideo?.poster || topOgImage || '',
-    snapshotDataUrl: bestVideo?.snapshot || '',
-    mainDuration: bestVideo?.dur || 0,
-    mainFrameId: bestFrameId,
-  };
+  });
 }
 
 function enqueueThumbProbe(fn) {
@@ -508,7 +631,7 @@ async function probeVideoFrame(url, { useCors = true, isSegmentBlob = false } = 
         return { duration, width, height, thumb: frame.thumb };
       }
     } catch {
-      // ignore autoplay failure
+      // ignore
     }
 
     return { duration, width, height, thumb: '' };
@@ -748,7 +871,7 @@ async function analyzeItem(item, playerInfo) {
               analysis.filterReason = `Ngắn (${formatDuration(subMedia.duration)})`;
             }
           } catch {
-            // Keep master even if sub-playlist preview failed
+            // keep master
           }
         }
       } else {
@@ -790,17 +913,7 @@ async function renderItems(state, token) {
 
   setStatus(`Đang lọc quảng cáo & phân tích ${items.length} link...`);
 
-  const playerInfo =
-    activeTab?.id >= 0
-      ? await inspectPagePlayers(activeTab.id)
-      : {
-          mainVideoSrcs: [],
-          previewVideoSrcs: [],
-          posterUrl: '',
-          snapshotDataUrl: '',
-          mainDuration: 0,
-          mainFrameId: -1,
-        };
+  const playerInfo = await inspectPagePlayers(activeTab?.id ?? -1);
   if (token !== loadToken) return;
 
   const analyzed = [];
@@ -1056,16 +1169,19 @@ async function renderItems(state, token) {
   );
 }
 
-async function resolveTargetTab() {
-  if (lockedSourceTabId !== null) {
-    try {
-      return await chrome.tabs.get(lockedSourceTabId);
-    } catch {
-      // Fallback if source tab was closed
-    }
-  }
-  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-  return tabs[0] || null;
+function resolveTargetTab() {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage(
+      { type: 'GET_SOURCE_TAB_INFO', tabId: lockedSourceTabId ?? -1 },
+      (res) => {
+        if (chrome.runtime.lastError || !res?.ok) {
+          resolve(null);
+          return;
+        }
+        resolve(res.tab || null);
+      }
+    );
+  });
 }
 
 async function loadActiveTab() {
@@ -1089,6 +1205,7 @@ async function loadActiveTab() {
 }
 
 refreshBtn.addEventListener('click', () => {
+  loadQueueState();
   loadActiveTab();
 });
 
@@ -1107,27 +1224,43 @@ clearBtn.addEventListener('click', () => {
   );
 });
 
-chrome.tabs.onActivated.addListener(() => {
-  if (lockedSourceTabId !== null) return;
-  showFiltered = false;
-  loadActiveTab();
-});
-
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (activeTab && tabId === activeTab.id && (changeInfo.url || changeInfo.title)) {
-    if (changeInfo.url) showFiltered = false;
+window.addEventListener('message', (e) => {
+  if (e.data?.type === 'MOBILE_DL_REFRESH') {
+    loadQueueState();
     loadActiveTab();
   }
 });
 
 chrome.runtime.onMessage.addListener((msg) => {
+  if (msg?.type === 'QUEUE_STATE_UPDATED' && msg.state) {
+    queueState = msg.state;
+    renderDownloadsPanel();
+  }
   if (msg?.type === 'TAB_MEDIA_UPDATED' && activeTab && msg.tabId === activeTab.id) {
     currentTabState = msg.state;
     renderItems(msg.state, ++loadToken);
   }
 });
 
+if (chrome.tabs?.onActivated) {
+  chrome.tabs.onActivated.addListener(() => {
+    if (lockedSourceTabId !== null) return;
+    showFiltered = false;
+    loadActiveTab();
+  });
+}
+
+if (chrome.tabs?.onUpdated) {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (activeTab && tabId === activeTab.id && (changeInfo.url || changeInfo.title)) {
+      if (changeInfo.url) showFiltered = false;
+      loadActiveTab();
+    }
+  });
+}
+
 (async () => {
   await initSettings();
+  loadQueueState();
   await loadActiveTab();
 })();
