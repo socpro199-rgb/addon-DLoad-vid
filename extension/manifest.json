@@ -1,15 +1,17 @@
 {
   "manifest_version": 3,
   "name": "Mobile HLS/MP4 Video Downloader",
-  "version": "1.2.0",
-  "description": "Tự động bắt link MP4/M3U8 chính thức từ player, bong bóng mở nhanh có thể kéo thả, lọc quảng cáo/video ngắn, hiển thị ảnh thu nhỏ, gộp âm thanh HLS sang MP4 và tải 1/2/4/6/8 luồng trên Android 10+.",
+  "version": "2.0.0",
+  "description": "Popup thu gọn duy nhất, bong bóng nổi, chạy ngầm không dừng, hàng đợi tải tuần tự, thanh tiến trình kiểu IDM, tự gộp âm thanh HLS sang MP4 trên Android 10+.",
   "permissions": [
     "tabs",
     "webRequest",
     "storage",
     "downloads",
     "declarativeNetRequest",
-    "scripting"
+    "scripting",
+    "offscreen",
+    "alarms"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -29,6 +31,20 @@
       ],
       "run_at": "document_idle",
       "all_frames": false
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "popup.html",
+        "popup.css",
+        "popup.js",
+        "lib/*"
+      ],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ]
     }
   ],
   "action": {
