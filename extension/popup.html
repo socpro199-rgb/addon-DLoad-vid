@@ -12,7 +12,10 @@
       <h1>Quản lý tải Video</h1>
       <div id="tabTitle" class="tab-title">Đang đọc tab hiện tại...</div>
     </div>
-    <button id="refreshBtn" class="icon-btn" title="Làm mới danh sách">↻</button>
+    <div class="header-btns">
+      <button id="refreshBtn" class="icon-btn" title="Làm mới danh sách">↻</button>
+      <button id="closeBtn" class="icon-btn close-btn hidden" title="Thu gọn về bong bóng">✕</button>
+    </div>
   </header>
 
   <section class="bubble-bar">
@@ -31,8 +34,11 @@
     </div>
   </section>
 
+  <section id="downloadsSection" class="downloads-section hidden"></section>
+
+  <div class="section-heading">Video phát hiện trên tab hiện tại</div>
   <main id="mediaList" class="media-list">
-    <div class="empty">Chưa phát hiện video MP4 / M3U8 nào trong tab này.<br />Hãy bấm phát video rồi mở lại addon.</div>
+    <div class="empty">Chưa phát hiện video MP4 / M3U8 nào trong tab này.<br />Hãy bấm phát video rồi nhấn nút làm mới (↻).</div>
   </main>
 
   <footer class="footer">
