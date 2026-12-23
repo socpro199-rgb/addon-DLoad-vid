@@ -3,45 +3,26 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Đang tải Video...</title>
+  <title>Video Downloader (Background Fallback)</title>
   <link rel="stylesheet" href="downloader.css" />
 </head>
 <body>
   <main class="container">
     <div class="card">
       <div class="header">
-        <h1>Trình tải Video Đa luồng</h1>
+        <h1>Đang chạy nền (Chế độ dự phòng)</h1>
         <span id="stageBadge" class="badge">Khởi tạo</span>
       </div>
-
       <div class="meta">
         <div><strong>Tên file:</strong> <span id="fileName">-</span></div>
-        <div><strong>Độ phân giải:</strong> <span id="resolution">-</span></div>
-        <div><strong>Chia nhỏ song song:</strong> <span id="partsInfo">-</span></div>
-        <div><strong>Luồng âm thanh tách rời:</strong> <span id="audioInfo">Đang kiểm tra...</span></div>
+        <div><strong>Trạng thái:</strong> <span id="statusText">Đang xử lý...</span></div>
       </div>
-
       <div class="progress-wrap">
         <div id="overallBar" class="progress-bar"></div>
       </div>
-      <div class="stats">
-        <span id="percentText">0%</span>
-        <span id="bytesText">0 B</span>
-        <span id="speedText">0 B/s</span>
-      </div>
-
-      <div id="chunksGrid" class="chunks-grid"></div>
-
-      <div class="actions">
-        <button id="cancelBtn" class="btn btn-danger">Hủy tải</button>
-        <a id="manualSaveLink" class="btn btn-success hidden" download="">Lưu lại file MP4</a>
-      </div>
-
-      <pre id="logBox" class="log-box"></pre>
     </div>
   </main>
 
-  <!-- Direct offline UMD @ffmpeg/core (no Web Worker wrapper) -->
   <script src="vendor/ffmpeg/ffmpeg-core.js"></script>
   <script type="module" src="downloader.js"></script>
 </body>
